@@ -52,7 +52,7 @@ Example:
         except Exception as e:
             return {"error": f"Failed to run sys_info script: {e}"}
         if result.returncode != 0:
-            err = (result.stderr or "").strip()
+            err = ((result.stderr or "") or (result.stdout or "")).strip()
             return {"error": f"sys_info script failed: {err or 'unknown error'}"}
         try:
             return json.loads(result.stdout)

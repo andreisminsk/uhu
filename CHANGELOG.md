@@ -2,6 +2,12 @@
 
 All notable changes per release. Versions tracked in `uhu-ver.txt`; commits landing between version bumps accumulate under the following bump.
 
+## Unreleased
+
+- sys_info: include script stdout in the tool's error message (previously "unknown error" when the script printed its failure to stdout, e.g. missing psutil).
+- sys_info: format `mem_pct` as a percentage string and round `mem_mb` in JSON output for consistency with the other fields.
+- README: note that `sys_info` requires the `sysinfo` extra (`pip install -e ".[sysinfo]"`) when optional extras are installed.
+
 ## [3.0.0] - 2026-11-27
 
 - License change: CC BY-NC-SA 4.0 → PolyForm two-tier stack (PolyForm Noncommercial 1.0.0 + PolyForm Small Business 1.0.0). Free use for individuals, non-commercial purposes, and small businesses (fewer than 100 workers and less than $1M prior-year revenue); use by larger organizations requires a separate license from the copyright holder. Major version bump: the governing license terms change.

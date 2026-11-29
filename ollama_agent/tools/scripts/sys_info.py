@@ -379,11 +379,10 @@ def get_top_processes_ram(n=5):
                 mem_pct = p.memory_percent()
                 mem_mb = p.memory_info().rss / (1024 * 1024)
 
-            procs.append({'pid': p.pid, 'name': p.info['name'], 'mem_pct': mem_pct,
-                         'mem_mb': mem_mb})
+            procs.append({'pid': p.pid, 'name': p.info['name'], 'mem_pct': f"{mem_pct:.1f}", 'mem_mb': round(mem_mb, 1)})
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             pass
-    procs.sort(key=lambda x: x['mem_pct'], reverse=True)
+    procs.sort(key=lambda x: float(x['mem_pct']), reverse=True)
     return procs[:n]
 
 
@@ -622,7 +621,7 @@ def display_all():
     print("\n── Top Processes by RAM ──")
     top_ram = get_top_processes_ram(n=5)
     for p in top_ram:
-        print(f"  {p['pid']:>7}  {p['mem_pct']:6.1f}%  {p['mem_mb']:7.1f} MB  {p['name']}")
+        print(f"  {p['pid']:>7}  {float(p['mem_pct']):6.1f}%  {p['mem_mb']:7.1f} MB  {p['name']}")
 
     top_gpu = get_top_processes_gpu(n=5)
     if top_gpu:

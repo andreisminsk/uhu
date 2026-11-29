@@ -114,6 +114,8 @@ The same section can also power the **`d` confirmation option**: adding `"explai
    pip install -e ".[search,pdf,browser,calendar,docx,clipboard,sysinfo,balance]"
    pip install -e ".[all]"  # everything
    ```
+
+   Note: sys_info (system resources) requires the `sysinfo` extra; `pip install -e ".[sysinfo]"`
    
    **Option B — requirements.txt (legacy):**
    
