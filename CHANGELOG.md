@@ -4,6 +4,11 @@ All notable changes per release. Versions tracked in `uhu-ver.txt`; commits land
 
 ## Unreleased
 
+## [3.0.2] - 2026-11-30
+
+- Fix multi-line paste on Windows classic conhost (Win10): prompt_toolkit's Vt100ConsoleInputReader has no paste recognition and conhost synthesizes no bracketed-paste markers, so a multi-line paste delivered real Enter key presses and the buffer submitted at the first pasted line (upstream prompt-toolkit#1519). uhu now forces the legacy ConsoleInputReader (recognize_paste heuristic — the whole paste becomes one BracketedPaste event, no submit) and clears ENABLE_VIRTUAL_TERMINAL_INPUT for the prompt duration, restoring it after. Skipped on hosts that already implement bracketed paste (Windows Terminal, VS Code, ConEmu, Git-Bash).
+- Bind Ctrl+V and Shift+Insert at the prompt to clipboard paste (same handler as Alt+V: image check first, then text insert). prompt_toolkit's default bindings swallow these keys as no-ops, so they previously did nothing.
+- Tests: tests/test_win32_paste_shim.py (5 regression tests for the conhost paste shim; need a real console handle — run with `-s`, skip cleanly under pytest capture) + tests/conftest.py helper.
 - sys_info: include script stdout in the tool's error message (previously "unknown error" when the script printed its failure to stdout, e.g. missing psutil).
 - sys_info: format `mem_pct` as a percentage string and round `mem_mb` in JSON output for consistency with the other fields.
 - README: note that `sys_info` requires the `sysinfo` extra (`pip install -e ".[sysinfo]"`) when optional extras are installed.

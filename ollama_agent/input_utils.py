@@ -347,6 +347,22 @@ def _try_prompt_toolkit_input(prompt_text, multiline_mode="shift_enter", color=N
             if text:
                 event.current_buffer.insert_text(text)
 
+        # Ctrl+V / Shift+Insert — classic paste keys. prompt_toolkit's default
+        # bindings swallow these as no-ops (basic.py: "Don't do anything by
+        # default"), and conhost does not synthesize bracketed-paste markers
+        # for them — so without an explicit binding they do nothing at the
+        # prompt. Bind them to the same clipboard text paste as Alt+V.
+        @kb.add('c-v')
+        @kb.add('s-insert')
+        def _(event):
+            """Ctrl+V / Shift+Insert — paste clipboard text into prompt."""
+            if _handle_clipboard_paste(event):
+                return
+            from .platform import terminal as _term
+            text = _term.clipboard_get_text()
+            if text:
+                event.current_buffer.insert_text(text)
+
         if multiline_mode == "free_form":
             # Enter inserts a newline; submit on empty line or /end
             @kb.add('enter')
@@ -413,14 +429,26 @@ def _try_prompt_toolkit_input(prompt_text, multiline_mode="shift_enter", color=N
                 _output = _ptk_output_no_cpr()
             except Exception:
                 _output = None  # non-tty or unknown Output class — use default
-            session = PromptSession(key_bindings=kb, history=history,
-                                    output=_output)
-            result = session.prompt(_prompt_obj, handle_sigint=False,
-                                    style=_ptk_style)
+
+            session_kwargs = {}
+            _shim = None
+            try:
+                _shim = _win32_paste_shim_enter()
+            except Exception:
+                _shim = None
+            if _shim is not None:
+                session_kwargs["input"] = _shim.input_obj
+            try:
+                session = PromptSession(key_bindings=kb, history=history,
+                                        output=_output, **session_kwargs)
+                result = session.prompt(_prompt_obj, handle_sigint=False,
+                                        style=_ptk_style)
+            finally:
+                if _shim is not None:
+                    _win32_paste_shim_exit(_shim)
+            return result
         finally:
             _signal.signal(_signal.SIGINT, _saved_sigint)
-
-        return result
     except ImportError:
         return None
     except (EOFError, KeyboardInterrupt):
@@ -434,6 +462,107 @@ def _try_prompt_toolkit_input(prompt_text, multiline_mode="shift_enter", color=N
             "prompt_toolkit input failed: %s: %s", type(e).__name__, e
         )
         return None
+
+
+# ── Windows conhost multi-line paste shim ──────────────────────────────
+# prompt_toolkit chooses its Windows console input reader via the
+# _is_win_vt100_input_enabled() capability check. On classic conhost
+# (Windows 10) that check succeeds, but the chosen Vt100ConsoleInputReader
+# has NO paste recognition, and conhost synthesizes no ESC[200~ bracketed
+# paste markers — so a multi-line paste delivers real Enter key presses and
+# the buffer submits on the first pasted newline.
+# Fix: force the legacy ConsoleInputReader (recognize_paste heuristic)
+# and clear the ENABLE_VIRTUAL_TERMINAL_INPUT bit for the prompt duration.
+# Terminals that already implement bracketed paste (Windows Terminal, VS
+# Code, ConEmu, Git-Bash/mintty) are skipped — they work as-is.
+
+_BP_HOST_ENV_KEYS = (
+    "WT_SESSION", "TERM_PROGRAM", "ConEmuANSI", "MSYSTEM",
+)
+
+
+class _Win32PasteShim:
+    """Patch a Win32Input to use the legacy paste-recognizing console reader."""
+
+    def __init__(self, input_obj):
+        self.input_obj = input_obj
+        self.orig_mode = None
+        self._saved_reader = None
+        self._saved_vt_flag = None
+
+    def enter(self):
+        import ctypes
+        from prompt_toolkit.input import win32 as _w32
+        self._saved_reader = self.input_obj.console_input_reader
+        self._saved_vt_flag = getattr(self.input_obj,
+                                      "_use_virtual_terminal_input", False)
+        self.input_obj.console_input_reader = _w32.ConsoleInputReader()
+        self.input_obj._use_virtual_terminal_input = False
+        k32 = ctypes.windll.kernel32
+        handle = k32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        mode = ctypes.c_ulong()
+        if k32.GetConsoleMode(handle, ctypes.byref(mode)):
+            self.orig_mode = mode.value
+            # Clear ENABLE_VIRTUAL_TERMINAL_INPUT: keeps the legacy reader on
+            # the heuristic paste path; also stops conhost VT passthrough.
+            k32.SetConsoleMode(handle, mode.value & ~0x0200)
+
+    def exit(self):
+        import ctypes
+        try:
+            self.input_obj.console_input_reader = self._saved_reader
+            if self._saved_vt_flag is not None:
+                self.input_obj._use_virtual_terminal_input = self._saved_vt_flag
+            if self.orig_mode is not None:
+                k32 = ctypes.windll.kernel32
+                handle = k32.GetStdHandle(-10)
+                k32.SetConsoleMode(handle, self.orig_mode)
+        except Exception:
+            pass
+
+
+def _win32_paste_shim_enter():
+    """Return a _Win32PasteShim for this prompt, or None if not applicable.
+
+    Calls _win32_paste_shim_exit(shim) in a finally block after the prompt;
+    pass shim.input_obj to PromptSession as input=.
+
+    Not applicable when: not a tty, not Windows, host already does bracketed
+    paste (WT/VS Code/ConEmu/Git-Bash env markers), prompt_toolkit missing,
+    or input is not the Win32 console.
+
+    Rationale: multi-line paste on Windows must produce ONE BracketedPaste
+    key event. That heuristic exists only in ConsoleInputReader._is_paste.
+    """
+
+    if not sys.stdin.isatty():
+        return None
+    import os as _os
+    if any(_os.environ.get(k) for k in _BP_HOST_ENV_KEYS):
+        return None  # WT/VS Code/ConEmu/Git-Bash already bracket-paste
+    try:
+        from prompt_toolkit.input.defaults import create_input
+    except ImportError:
+        return None
+    input_obj = create_input()
+    if input_obj is None:
+        return None
+    if type(input_obj).__name__ != "Win32Input":
+        return None  # pipe input or unknown — leave alone
+    _shim = _Win32PasteShim(input_obj)
+    try:
+        _shim.enter()
+    except Exception:
+        return None
+    return _shim
+
+
+def _win32_paste_shim_exit(shim):
+    """Restore console input mode and reader state patched by the shim."""
+    try:
+        shim.exit()
+    except Exception:
+        pass
 
 
 # ── Input strategies ───────────────────────────────────────────────────
