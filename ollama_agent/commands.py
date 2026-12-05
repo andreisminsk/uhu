@@ -166,6 +166,10 @@ class CommandMixin:
             "  /timeout [sec|reset]         Show/set the active model-call timeout (this session only)\n"
             "  /temperature [val|reset]     Show/set sampling temperature 0.0-2.0 (this session only)\n"
             "  /top-p [val|reset]           Show/set top-p (nucleus) sampling 0.0-1.0 (this session only)\n"
+            "  /top-k [val|reset]           Show/set top-k sampling 0-200 (this session only)\n"
+            "  /min-p [val|reset]           Show/set min-p sampling 0.0-1.0 (native Ollama only)\n"
+            "  /presence-penalty [val|reset]  Show/set presence penalty -2.0-2.0 (this session only)\n"
+            "  /repeat-penalty [val|reset]  Show/set repetition penalty 0.5-2.0 (native Ollama only)\n"
             "  /think-level [lvl|reset]     Show/set thinking effort: off, low, medium, high, max (this session only)\n"
             "  /max-rounds [N|reset]        Show/set max feedback-loop rounds per message 1-20 (this session only)\n"
             "  /sound                       Toggle event sounds (done/question) on/off\n"
@@ -1075,6 +1079,150 @@ class CommandMixin:
         backend.top_p = val
         agent_print(f"[top-p set to {val}]\n")
 
+    def do_top_k(self, args_str):
+        """Show or set the top-k sampling for this session.
+
+        Applies to both API types: native Ollama (options.top_k) and
+        OpenAI-compatible (extra_body.top_k for llama.cpp-style servers).
+        No persistence.
+        """
+        backend = getattr(self, '_backend', None)
+        if backend is None:
+            agent_print("[No backend available]\n")
+            return
+        sub = args_str.strip()
+        current = getattr(backend, "top_k", None)
+        if sub == "":
+            shown = current if current is not None else "model default"
+            agent_print(f"[top-k: {shown}]\n")
+            return
+        if sub.lower() == "reset":
+            self._top_k = None
+            backend.top_k = None
+            agent_print("[top-k reset to model default]\n")
+            return
+        try:
+            val = int(sub)
+        except ValueError:
+            agent_print(f"[Invalid top-k: {sub!r} — use an integer 0-200, or /top-k reset]\n")
+            return
+        if not (0 <= val <= 200):
+            agent_print("[Top-k must be between 0 and 200]\n")
+            return
+        self._top_k = val
+        backend.top_k = val
+        agent_print(f"[top-k set to {val}]\n")
+
+    def do_min_p(self, args_str):
+        """Show or set the min-p sampling for this session.
+
+        Native Ollama API only (options.min_p) — OpenAI-compatible backends
+        have no min_p param. No persistence.
+        """
+        backend = getattr(self, '_backend', None)
+        if backend is None:
+            agent_print("[No backend available]\n")
+            return
+        if self._api_type != "ollama":
+            agent_print("[min-p applies to the native Ollama API only (OpenAI-compatible endpoints have no min_p param)]\n")
+            return
+        sub = args_str.strip()
+        current = getattr(backend, "min_p", None)
+        if sub == "":
+            shown = current if current is not None else "model default"
+            agent_print(f"[min-p: {shown}]\n")
+            return
+        if sub.lower() == "reset":
+            self._min_p = None
+            backend.min_p = None
+            agent_print("[min-p reset to model default]\n")
+            return
+        try:
+            val = float(sub)
+        except ValueError:
+            agent_print(f"[Invalid min-p: {sub!r} — use a number between 0.0 and 1.0, or /min-p reset]\n")
+            return
+        if not (0.0 <= val <= 1.0):
+            agent_print("[Min-p must be between 0.0 and 1.0]\n")
+            return
+        val = round(val, 3)
+        self._min_p = val
+        backend.min_p = val
+        agent_print(f"[min-p set to {val}]\n")
+
+    def do_presence_penalty(self, args_str):
+        """Show or set the presence penalty for this session.
+
+        Applies to both API types: native Ollama (options.presence_penalty)
+        and OpenAI-compatible (top-level presence_penalty param).
+        No persistence.
+        """
+        backend = getattr(self, '_backend', None)
+        if backend is None:
+            agent_print("[No backend available]\n")
+            return
+        sub = args_str.strip()
+        current = getattr(backend, "presence_penalty", None)
+        if sub == "":
+            shown = current if current is not None else "model default"
+            agent_print(f"[presence-penalty: {shown}]\n")
+            return
+        if sub.lower() == "reset":
+            self._presence_penalty = None
+            backend.presence_penalty = None
+            agent_print("[presence-penalty reset to model default]\n")
+            return
+        try:
+            val = float(sub)
+        except ValueError:
+            agent_print(f"[Invalid presence-penalty: {sub!r} — use a number between -2.0 and 2.0, or /presence-penalty reset]\n")
+            return
+        if not (-2.0 <= val <= 2.0):
+            agent_print("[Presence penalty must be between -2.0 and 2.0]\n")
+            return
+        val = round(val, 2)
+        self._presence_penalty = val
+        backend.presence_penalty = val
+        agent_print(f"[presence-penalty set to {val}]\n")
+
+    def do_repeat_penalty(self, args_str):
+        """Show or set the repetition penalty for this session.
+
+        Native Ollama API only (options.repeat_penalty) — OpenAI-compatible
+        backends have no repeat_penalty param (llama.cpp sampler). No
+        persistence.
+        """
+        backend = getattr(self, '_backend', None)
+        if backend is None:
+            agent_print("[No backend available]\n")
+            return
+        if self._api_type != "ollama":
+            agent_print("[repeat-penalty applies to the native Ollama API only (OpenAI-compatible endpoints have no repeat_penalty param)]\n")
+            return
+        sub = args_str.strip()
+        current = getattr(backend, "repeat_penalty", None)
+        if sub == "":
+            shown = current if current is not None else "model default"
+            agent_print(f"[repeat-penalty: {shown}]\n")
+            return
+        if sub.lower() == "reset":
+            self._repeat_penalty = None
+            backend.repeat_penalty = None
+            agent_print("[repeat-penalty reset to model default]\n")
+            return
+        try:
+            val = float(sub)
+        except ValueError:
+            agent_print(f"[Invalid repeat-penalty: {sub!r} — use a number between 0.5 and 2.0, or /repeat-penalty reset]\n")
+            return
+        if not (0.5 <= val <= 2.0):
+            agent_print("[Repeat penalty must be between 0.5 and 2.0]\n")
+            return
+        val = round(val, 3)
+        self._repeat_penalty = val
+        backend.repeat_penalty = val
+        agent_print(f"[repeat-penalty set to {val}]\n")
+
     def do_auto(self, args_str):
         sub = args_str.strip().lower()
         if sub == "reset":
@@ -1229,6 +1377,10 @@ class CommandMixin:
          "/timeout": "_cmd_timeout",
         "/temperature": "_cmd_temperature",
         "/top-p": "_cmd_top_p",
+        "/top-k": "_cmd_top_k",
+        "/min-p": "_cmd_min_p",
+        "/presence-penalty": "_cmd_presence_penalty",
+        "/repeat-penalty": "_cmd_repeat_penalty",
         "/think-level": "_cmd_think_level",
         "/max-rounds": "_cmd_max_rounds",
         "/sound": "_cmd_sound",
@@ -1240,6 +1392,10 @@ class CommandMixin:
         ("/timeout ", "_cmd_timeout", 8),
         ("/temperature ", "_cmd_temperature", 13),
         ("/top-p ", "_cmd_top_p", 6),
+        ("/top-k ", "_cmd_top_k", 6),
+        ("/min-p ", "_cmd_min_p", 6),
+        ("/presence-penalty ", "_cmd_presence_penalty", 17),
+        ("/repeat-penalty ", "_cmd_repeat_penalty", 16),
         ("/think-level ", "_cmd_think_level", 13),
         ("/max-rounds ", "_cmd_max_rounds", 12),
         ("/attach-bin", "_cmd_attach_bin", 11),
@@ -1408,6 +1564,22 @@ class CommandMixin:
         self.do_top_p(args)
         return DISPATCH_CONTINUE
 
+    def _cmd_top_k(self, args):
+        self.do_top_k(args)
+        return DISPATCH_CONTINUE
+
+    def _cmd_min_p(self, args):
+        self.do_min_p(args)
+        return DISPATCH_CONTINUE
+
+    def _cmd_presence_penalty(self, args):
+        self.do_presence_penalty(args)
+        return DISPATCH_CONTINUE
+
+    def _cmd_repeat_penalty(self, args):
+        self.do_repeat_penalty(args)
+        return DISPATCH_CONTINUE
+
     def _cmd_max_rounds(self, args):
         self.do_max_rounds(args)
         return DISPATCH_CONTINUE
@@ -1507,6 +1679,10 @@ class CommandMixin:
             no_llm_parsing=not self._llm_parser_enabled,
             temperature=self._temperature,
             top_p=getattr(self, "_top_p", None),
+            top_k=getattr(self, "_top_k", None),
+            min_p=getattr(self, "_min_p", None),
+            presence_penalty=getattr(self, "_presence_penalty", None),
+            repeat_penalty=getattr(self, "_repeat_penalty", None),
             think_level=getattr(self, "_think_level", None),
             max_rounds=getattr(self, "max_rounds", None),
         )

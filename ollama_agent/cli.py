@@ -103,6 +103,14 @@ def main():
                         help="Sampling temperature 0.0-2.0 (default: 0.0 for Ollama native API; provider default for OpenAI-compatible API). Change mid-session with /temperature")
     parser.add_argument("--top-p", type=float, default=None, dest="top_p",
                         help="Top-p (nucleus) sampling 0.0-1.0 (default: model/provider default). Change mid-session with /top-p")
+    parser.add_argument("--top-k", type=int, default=None, dest="top_k",
+                        help="Top-k sampling 0-200 (default: model/provider default). Native Ollama API: options.top_k. OpenAI-compatible: sent only if the provider accepts it (auto-fallback on rejection). Change mid-session with /top-k")
+    parser.add_argument("--min-p", type=float, default=None, dest="min_p",
+                        help="Min-p sampling 0.0-1.0 (default: model/provider default). Native Ollama API only (options.min_p) — ignored on OpenAI-compatible API. Change mid-session with /min-p")
+    parser.add_argument("--presence-penalty", type=float, default=None, dest="presence_penalty",
+                        help="Presence penalty -2.0-2.0 (default: model/provider default). Native Ollama API: options.presence_penalty. OpenAI-compatible: top-level presence_penalty. Change mid-session with /presence-penalty")
+    parser.add_argument("--repeat-penalty", type=float, default=None, dest="repeat_penalty",
+                        help="Repetition penalty 0.5-2.0 (default: model/provider default). Native Ollama API only (options.repeat_penalty) — ignored on OpenAI-compatible API. Change mid-session with /repeat-penalty")
     parser.add_argument("--no-sound", action="store_true",
                         help="Disable event sounds (done/question notifications). Toggled mid-session with /sound")
     parser.add_argument("--max-rounds", type=int, default=None, dest="max_rounds",
@@ -169,6 +177,20 @@ def main():
     # Validate --top-p early (fail fast)
     if args.top_p is not None and not (0.0 <= args.top_p <= 1.0):
         print("[Error: --top-p must be between 0.0 and 1.0]")
+        sys.exit(1)
+
+    # Validate sampling extras early (fail fast) — same bounds as slash commands
+    if args.top_k is not None and not (0 <= args.top_k <= 200):
+        print("[Error: --top-k must be between 0 and 200]")
+        sys.exit(1)
+    if args.min_p is not None and not (0.0 <= args.min_p <= 1.0):
+        print("[Error: --min-p must be between 0.0 and 1.0]")
+        sys.exit(1)
+    if args.presence_penalty is not None and not (-2.0 <= args.presence_penalty <= 2.0):
+        print("[Error: --presence-penalty must be between -2.0 and 2.0]")
+        sys.exit(1)
+    if args.repeat_penalty is not None and not (0.5 <= args.repeat_penalty <= 2.0):
+        print("[Error: --repeat-penalty must be between 0.5 and 2.0]")
         sys.exit(1)
 
     # Determine API type
@@ -246,6 +268,10 @@ def main():
         no_llm_parsing=args.no_llm_parsing,
         temperature=args.temperature,
         top_p=args.top_p,
+        top_k=getattr(args, "top_k", None),
+        min_p=getattr(args, "min_p", None),
+        presence_penalty=getattr(args, "presence_penalty", None),
+        repeat_penalty=getattr(args, "repeat_penalty", None),
         think_level=args.think_level,
         max_rounds=args.max_rounds,
         tools_mode=args.tools_mode,

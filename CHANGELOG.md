@@ -2,7 +2,9 @@
 
 All notable changes per release. Versions tracked in `uhu-ver.txt`; commits landing between version bumps accumulate under the following bump.
 
-## Unreleased
+## [3.1.0] - 2026-12-05
+
+- Extended sampling params: new CLI flags `--top-k`, `--min-p`, `--presence-penalty`, `--repeat-penalty` with matching session slash commands `/top-k`, `/min-p`, `/presence-penalty`, `/repeat-penalty` (show/set/reset, no persistence). Native Ollama sends them in `options` (`top_k`, `min_p`, `presence_penalty`, `repeat_penalty`); OpenAI-compatible sends `presence_penalty` top-level, top-k/min-p/repeat-penalty via `extra_body` (vLLM/SGLang-style servers), with progressive auto-fallback that strips rejected params. `min_p`/`repeat_penalty` have no OpenAI-compatible counterpart (no-ops there). Validation bounds: top_k 0–200, min_p 0.0–1.0, presence_penalty -2.0–2.0, repeat_penalty 0.5–2.0. Plumbs through session → create_backend → both backends, and through `/llm` and `/workdir` runtime switches. Motivation: per-model sampler tuning (e.g. Qwen4 sampling recommendations: thinking mode temperature=1.0/top_p=0.95/top_k=20, non-thinking temperature=0.7/top_p=0.80/presence_penalty=1.5).
 
 ## [3.0.2] - 2026-11-30
 

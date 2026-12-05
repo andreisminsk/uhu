@@ -77,7 +77,8 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 thinking=True, quiet=False, mcp=False, api_type="ollama", api_key=None,
                 tpm_limit=None, max_context=None, no_llm_parsing=False,
                 openai_extra_body=None, temperature=None, max_rounds=None,
-                think_level=None, top_p=None, max_out=None, tools_mode="hybrid"):
+                think_level=None, top_p=None, max_out=None, tools_mode="hybrid",
+                top_k=None, min_p=None, presence_penalty=None, repeat_penalty=None):
         _reconfigure_stdout()
         self.quiet = quiet
         
@@ -93,6 +94,16 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         self._temperature = temperature
         # Top-p (nucleus) sampling — None = don't send the param (model/provider default)
         self._top_p = top_p
+        # Extended sampling params — None = don't send (model/provider default)
+        self._top_k = top_k
+        self._min_p = min_p
+        self._presence_penalty = presence_penalty
+        self._repeat_penalty = repeat_penalty
+        # Extended sampling params — None = don't send (model/provider default)
+        self._top_k = top_k
+        self._min_p = min_p
+        self._presence_penalty = presence_penalty
+        self._repeat_penalty = repeat_penalty
         # Thinking effort — None = omit the param (model default)
         self._think_level = think_level
         # Output cap per model call (--max-out; OpenAI-compatible only). None =
@@ -181,6 +192,8 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             extra_body_path=openai_extra_body,
             temperature=temperature,
             top_p=top_p,
+            top_k=top_k, min_p=min_p,
+            presence_penalty=presence_penalty, repeat_penalty=repeat_penalty,
             think_level=think_level,
             max_out=max_out,
             tools_schemas=self._native_tools_schemas(),
@@ -567,6 +580,10 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             extra_body_path=extra_body_path,
             temperature=self._temperature,
             top_p=self._top_p,
+            top_k=getattr(self, "_top_k", None),
+            min_p=getattr(self, "_min_p", None),
+            presence_penalty=getattr(self, "_presence_penalty", None),
+            repeat_penalty=getattr(self, "_repeat_penalty", None),
             think_level=think_level,
             max_out=getattr(self, "_max_out", None),
             tools_schemas=self._native_tools_schemas(),

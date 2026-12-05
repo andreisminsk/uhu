@@ -396,7 +396,10 @@ class OllamaNativeBackend(LLMBackend):
     
     def __init__(self, host: str, model: str, ctx_size: int, thinking: bool = True,
                  temperature: Optional[float] = None, think_level: Optional[str] = None,
-                 top_p: Optional[float] = None, tools_schemas: Optional[List[Dict]] = None):
+                 top_p: Optional[float] = None, tools_schemas: Optional[List[Dict]] = None,
+                 top_k: Optional[int] = None, min_p: Optional[float] = None,
+                 presence_penalty: Optional[float] = None,
+                 repeat_penalty: Optional[float] = None):
         super().__init__()
         from ollama import Client
         self.client = Client(host=host)
@@ -407,6 +410,11 @@ class OllamaNativeBackend(LLMBackend):
         self.temperature = temperature if temperature is not None else MODEL_TEMPERATURE
         # Top-p (nucleus) sampling — None = don't send the option (model default)
         self.top_p = top_p
+        # Extended sampling params (llama.cpp samplers) — None = don't send
+        self.top_k = top_k
+        self.min_p = min_p
+        self.presence_penalty = presence_penalty
+        self.repeat_penalty = repeat_penalty
         # Thinking effort — None = omit the param (model default). "off" →
         # think: False; otherwise sent as-is ("low"/"high"/"max" for models
         # with levels). Unsupported names resolve to the model default server-side.
@@ -443,6 +451,14 @@ class OllamaNativeBackend(LLMBackend):
         opts = {"num_ctx": self.ctx_size, "temperature": self.temperature}
         if self.top_p is not None:
             opts["top_p"] = self.top_p
+        if self.top_k is not None:
+            opts["top_k"] = self.top_k
+        if self.min_p is not None:
+            opts["min_p"] = self.min_p
+        if self.presence_penalty is not None:
+            opts["presence_penalty"] = self.presence_penalty
+        if self.repeat_penalty is not None:
+            opts["repeat_penalty"] = self.repeat_penalty
         return opts
 
     def _think_param(self):
@@ -769,7 +785,10 @@ class OpenAIBackend(LLMBackend):
                  think_level: Optional[str] = None,
                  top_p: Optional[float] = None,
                  max_out: Optional[int] = None,
-                 tools_schemas: Optional[List[Dict]] = None):
+                 tools_schemas: Optional[List[Dict]] = None,
+                 top_k: Optional[int] = None, min_p: Optional[float] = None,
+                 presence_penalty: Optional[float] = None,
+                 repeat_penalty: Optional[float] = None):
         super().__init__()
         try:
             from openai import OpenAI
@@ -785,6 +804,15 @@ class OpenAIBackend(LLMBackend):
         self.temperature = temperature
         # Top-p (nucleus) sampling — None = don't send the param (provider default).
         self.top_p = top_p
+        # Extended sampling params — OpenAI top-level params sent only when set.
+        # top_k / min_p / repeat_penalty are NOT part of the OpenAI Chat
+        # Completions schema — sent via extra_body (vLLM/SGLang-style servers
+        # honor them there); standard OpenAI ignores or rejects, handled by
+        # the error-fallback in _call_create.
+        self.top_k = top_k
+        self.min_p = min_p
+        self.presence_penalty = presence_penalty
+        self.repeat_penalty = repeat_penalty
         # Thinking effort — None = don't send reasoning_effort (model default);
         # "off" → reasoning_effort "none"; otherwise sent as the level name.
         self.think_level = think_level
@@ -964,6 +992,15 @@ class OpenAIBackend(LLMBackend):
         # fields still override it per SDK merge order.
         if self.top_p is not None:
             kwargs["top_p"] = self.top_p
+        # Extended sampling params — presence_penalty is a standard OpenAI
+        # param; top_k / min_p / repeat_penalty are not, so they go through
+        # extra_body (vLLM/SGLang honor them there). Sent only when set.
+        if self.presence_penalty is not None:
+            kwargs["presence_penalty"] = self.presence_penalty
+        for _eb_key, _eb_val in (("top_k", self.top_k), ("min_p", self.min_p),
+                                 ("repeat_penalty", self.repeat_penalty)):
+            if _eb_val is not None:
+                kwargs.setdefault("extra_body", {})[_eb_key] = _eb_val
         # Thinking effort — Ollama's OpenAI-compatible endpoint maps
         # reasoning_effort (and reasoning.effort) to model thinking levels.
         if self.think_level is not None:
@@ -1016,6 +1053,23 @@ class OpenAIBackend(LLMBackend):
                 logger.warning("OpenAI fallback: retrying without top_p (%s)", e)
                 kwargs.pop("top_p", None)
                 return self.client.chat.completions.create(**kwargs)
+            # Extended sampling params — servers without llama.cpp-style
+            # samplers may reject them (extra_body or presence_penalty):
+            # progressively strip, newest feature first.
+            for _strip_key in ("top_k", "min_p", "repeat_penalty"):
+                if _strip_key in err_str:
+                    eb = kwargs.get("extra_body")
+                    if isinstance(eb, dict) and _strip_key in eb:
+                        eb.pop(_strip_key, None)
+                        if not eb:
+                            kwargs.pop("extra_body", None)
+                        logger.warning("OpenAI fallback: retrying without extra_body %s (%s)", _strip_key, e)
+                        return self.client.chat.completions.create(**kwargs)
+            for _fp_key in ("presence_penalty", "frequency_penalty"):
+                if _fp_key in err_str:
+                    kwargs.pop(_fp_key, None)
+                    logger.warning("OpenAI fallback: retrying without %s (%s)", _fp_key, e)
+                    return self.client.chat.completions.create(**kwargs)
             # Some providers don't support reasoning_effort — retry without it
             if "reasoning_effort" in err_str or "reasoning effort" in err_str:
                 logger.warning("OpenAI fallback: retrying without reasoning_effort (%s)", e)
@@ -1218,7 +1272,10 @@ def create_backend(
     think_level: Optional[str] = None,
     top_p: Optional[float] = None,
     max_out: Optional[int] = None,
-    tools_schemas: Optional[List[Dict]] = None
+    tools_schemas: Optional[List[Dict]] = None,
+    top_k: Optional[int] = None, min_p: Optional[float] = None,
+    presence_penalty: Optional[float] = None,
+    repeat_penalty: Optional[float] = None
 ) -> LLMBackend:
     """Factory function to create appropriate backend.
     
@@ -1234,6 +1291,10 @@ def create_backend(
         extra_body_path: Path to JSON file with extra request body params (OpenAI-compatible only)
         temperature: Sampling temperature 0.0-2.0 (None = backend default: 0.0 for Ollama, not sent for OpenAI)
         top_p: Top-p (nucleus) sampling 0.0-1.0 (None = model/provider default, not sent)
+        top_k: Top-k sampling 0-200 (None = model/provider default, not sent)
+        min_p: Min-p sampling 0.0-1.0 (None = default, not sent; Ollama native only)
+        presence_penalty: Presence penalty -2.0-2.0 (None = model/provider default, not sent)
+        repeat_penalty: Repetition penalty 0.5-2.0 (None = default, not sent; Ollama native only)
         think_level: Thinking effort (None = model default; "off" disables thinking;
             "low"/"high"/"max" sent as Ollama 'think' level or OpenAI 'reasoning_effort')
         max_out: Output cap per model call, OpenAI-compatible only (max_completion_tokens).
@@ -1263,6 +1324,8 @@ def create_backend(
             extra_body_path=extra_body_path,
             temperature=temperature,
             top_p=top_p,
+            top_k=top_k, min_p=min_p,
+            presence_penalty=presence_penalty, repeat_penalty=repeat_penalty,
             think_level=think_level,
             max_out=max_out,
             tools_schemas=tools_schemas,
@@ -1277,6 +1340,8 @@ def create_backend(
             thinking=thinking,
             temperature=temperature,
             top_p=top_p,
+            top_k=top_k, min_p=min_p,
+            presence_penalty=presence_penalty, repeat_penalty=repeat_penalty,
             think_level=think_level,
             tools_schemas=tools_schemas
         )
