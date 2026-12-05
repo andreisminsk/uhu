@@ -16,6 +16,8 @@ import re
 import sys
 import time
 
+from ..utils import coerce_timeout
+
 
 # ── Test definitions ───────────────────────────────────────────────────
 
@@ -428,7 +430,7 @@ class ModelTestTool:
     def execute(self, params, workdir=".", **kwargs):
         model = params.get("model", "")
         base_url = params.get("base_url", "http://localhost:11434")
-        timeout = int(params.get("timeout", 120))
+        timeout = int(coerce_timeout(params.get("timeout", 120), default=120))
         categories_str = params.get("categories", "")
         report_path = params.get("report_path", "")
         temperature = float(params.get("temperature", 0.1))

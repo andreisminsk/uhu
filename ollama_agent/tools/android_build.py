@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 
+from ..utils import coerce_timeout
+
 
 # Known Android Studio JDK locations (Windows)
 _ANDROID_JDK_PATHS_WIN = [
@@ -240,7 +242,7 @@ class AndroidBuildTool:
             return "Error: 'task' parameter is required for action=run"
         args = params.get("args", "--no-daemon")
         filter_pattern = params.get("filter", "")
-        timeout = params.get("timeout", 300)
+        timeout = coerce_timeout(params.get("timeout"), default=300)
 
         jdk_path = _find_android_jdk() or os.environ.get("JAVA_HOME")
         env = _make_env(jdk_path)

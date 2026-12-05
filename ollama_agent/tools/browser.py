@@ -15,6 +15,8 @@ import os
 import queue
 import threading
 
+from ..utils import coerce_timeout
+
 from ..constants import MAX_OBSERVATION_CHARS
 
 _BROWSER_DEPS_ERROR = (
@@ -654,7 +656,7 @@ class BrowserTool:
         if not url:
             return "[Error: 'url' parameter is required for navigate]"
         wait_until = params.get("wait_until", "domcontentloaded")
-        timeout = params.get("timeout", config.get("timeout", 30)) * 1000
+        timeout = coerce_timeout(params.get("timeout", config.get("timeout", 30)), default=30) * 1000
 
         # Small random delay to look more human-like
         try:
@@ -764,7 +766,7 @@ class BrowserTool:
     def _click(self, page, params):
         selector = params.get("selector")
         text = params.get("text")
-        timeout = params.get("timeout", 10) * 1000
+        timeout = coerce_timeout(params.get("timeout", 10), default=10) * 1000
 
         if not selector and not text:
             return "[Error: 'selector' or 'text' parameter is required for click]"
@@ -808,7 +810,7 @@ class BrowserTool:
         selector = params.get("selector")
         if not selector:
             return "[Error: 'selector' parameter is required for wait_for]"
-        timeout = params.get("timeout", 10) * 1000
+        timeout = coerce_timeout(params.get("timeout", 10), default=10) * 1000
 
         try:
             page.wait_for_selector(selector, timeout=timeout)
@@ -856,7 +858,7 @@ class BrowserTool:
 
     def _reload(self, page, params, config):
         wait_until = params.get("wait_until", "domcontentloaded")
-        timeout = params.get("timeout", config.get("timeout", 30)) * 1000
+        timeout = coerce_timeout(params.get("timeout", config.get("timeout", 30)), default=30) * 1000
 
         try:
             response = page.reload(wait_until=wait_until, timeout=timeout)

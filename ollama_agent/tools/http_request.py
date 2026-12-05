@@ -2,6 +2,8 @@
 
 import json
 
+from ..utils import coerce_timeout
+
 
 class HttpRequestTool:
     """Make HTTP requests and return structured responses."""
@@ -65,7 +67,7 @@ class HttpRequestTool:
         headers = params.get("headers", {})
         body = params.get("body", "")
         json_body = params.get("json_body")
-        timeout = params.get("timeout", 30)
+        timeout = coerce_timeout(params.get("timeout"), default=30)
         max_length = params.get("max_length", 5000)
 
         if not url:

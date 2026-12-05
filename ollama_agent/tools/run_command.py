@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 
+from ..utils import coerce_timeout
+
 
 class RunCommandTool:
     """Execute a shell command and return structured output."""
@@ -105,7 +107,9 @@ class RunCommandTool:
     def execute(self, params, workdir=".", **kwargs):
         command = params.get("command", "")
         cwd = params.get("cwd", workdir)
-        timeout = params.get("timeout", 30)
+        # Model params aren't guaranteed numeric — a string timeout ("10")
+        # makes subprocess.run raise TypeError (float + str). Coerce.
+        timeout = coerce_timeout(params.get("timeout"), default=30)
         shell_name = params.get("shell", "")
         temp_script = None
 
@@ -166,7 +170,7 @@ class RunCommandTool:
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired:
-            return (f"Error: Command timed out after {timeout}s. "
+            return (f"Error: Command timed out after {timeout:g}s. "
                     f"For long-running commands, use job_submit with a 'command' parameter, "
                     f"or increase the 'timeout' parameter.")
         except FileNotFoundError as e:

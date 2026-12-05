@@ -4,6 +4,7 @@ import base64
 import os
 
 from ..constants import MIME_TYPES
+from ..utils import coerce_timeout
 
 # Image MIME types this tool can handle
 IMAGE_MIME_TYPES = {
@@ -94,7 +95,7 @@ class ImageAnalysisTool:
         from ._config import load_config, DEFAULT_CONFIG
         config = load_config(workdir)
         tool_config = config.get("tools", {}).get("image_analysis", DEFAULT_CONFIG["tools"]["image_analysis"])
-        timeout = params.get("timeout") or tool_config.get("timeout", 120)  # Default 120s timeout
+        timeout = coerce_timeout(params.get("timeout") or tool_config.get("timeout", 120), default=120)  # Default 120s timeout
         api_key = tool_config.get("api_key", "ollama")
         
         def _call_with_timeout():

@@ -5,8 +5,31 @@ import os
 import re
 import subprocess
 from datetime import datetime
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
+
+
+def coerce_timeout(value: Any, default: Optional[float] = None) -> Optional[float]:
+    """Coerce a timeout to a positive float in seconds, or return default.
+
+    Model-supplied tool params aren't guaranteed numeric. A string like
+    "10" passed straight to subprocess.run makes its internal
+    ``time.monotonic() + timeout`` raise
+    ``TypeError: unsupported operand type(s) for +: 'float' and 'str'``
+    (field-found 2026-12-06, SANDBOX uhu-BUG-REPORT.md: run_command failed
+    on every command — `ver`, `echo ok`, PowerShell — with no stdout/stderr,
+    while sys_info/read_file/calculator kept working). Accepts int/float and
+    numeric strings; None, bool, unparsable, or non-positive values fall
+    back to default (None → no timeout).
+    """
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        t = float(value)
+    except (TypeError, ValueError):
+        return default
+    return t if t > 0 else default
 
 
 def _get_github_raw_url(filename="uhu-ver.txt"):
