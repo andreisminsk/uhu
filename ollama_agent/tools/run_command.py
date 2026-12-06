@@ -119,6 +119,19 @@ class RunCommandTool:
         if not os.path.isabs(cwd):
             cwd = os.path.join(workdir, cwd)
 
+        # Rewrite skill script refs (kit-relative "scripts/foo.py" or bare
+        # "foo.py") to resolved paths. RUN: blocks get the same treatment via
+        # CommandRunner.preprocess(); without it here, native tool calls with
+        # playbook-style paths fail and the model starts hunting the
+        # filesystem for the kit (uhu-BUG-REPORT.md). Resolved relative to
+        # the actual cwd so the path is valid wherever the subprocess runs.
+        from ..skills import find_script_in_cmd
+        rewrite_notes = []
+        for matched, resolved in find_script_in_cmd(command, workdir=cwd):
+            if matched != resolved:
+                command = command.replace(matched, resolved)
+                rewrite_notes.append(f"{matched} → {resolved}")
+
         # Determine shell
         if not shell_name:
             shell_name = "cmd" if sys.platform == "win32" else "bash"
@@ -209,7 +222,10 @@ class RunCommandTool:
         if len(stderr) > max_output:
             stderr = stderr[:max_output] + f"\n... [truncated, {len(stderr)} chars total]"
 
-        parts = [f"Exit code: {proc.returncode}"]
+        parts = []
+        if rewrite_notes:
+            parts.append("note: skill script path(s) rewritten — " + "; ".join(rewrite_notes))
+        parts.append(f"Exit code: {proc.returncode}")
         if stdout:
             parts.append(f"stdout:\n{stdout}")
         if stderr:

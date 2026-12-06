@@ -175,9 +175,16 @@ class MarkdownSkill(Skill):
         import os
         results = []
         for sname, spath in self.scripts.items():
-            full_path = self.resolve_script_path(sname, workdir)
-            exists = full_path is not None and os.path.isfile(full_path)
-            results.append((sname, spath, exists))
+            resolved = self.resolve_script_path(sname, workdir)
+            if resolved is None:
+                results.append((sname, spath, False))
+                continue
+            # resolve_script_path returns a workdir-RELATIVE path (absolute
+            # only on cross-drive fallback) — check existence against workdir,
+            # not the process cwd, or scripts show false [MISSING] when
+            # workdir != process cwd (uhu-BUG-REPORT.md).
+            check = resolved if os.path.isabs(resolved) else os.path.join(workdir or os.getcwd(), resolved)
+            results.append((sname, spath, os.path.isfile(check)))
         return results
 
     def resolve_script_path(self, script_name, workdir=None):
@@ -220,8 +227,22 @@ class MarkdownSkill(Skill):
         param_str = json.dumps(params, ensure_ascii=False) if params else "{}"
         parts = [f"[Skill {self.name} invoked]", f"Parameters: {param_str}"]
 
+        # Anchor the kit location FIRST — without it the model has no idea
+        # where the skill's files live and hunts the filesystem for them
+        # (uhu-BUG-REPORT.md: searched ~/.claude/skills, Projects tree, ~/.uhu).
+        # Kit-relative refs (scripts/, references/, assets/) in the playbook
+        # resolve against this directory.
+        if self.skill_dir:
+            parts.append(f"Kit location (skill directory): {self.skill_dir}")
+            parts.append("All kit-relative paths in this skill's text (scripts/…, references/…, assets/…) resolve against this directory. Do NOT search the filesystem for kit files — they are here.")
+
         # Rewrite paths in system_prompt for portability
         prompt = self._rewrite_paths(self.system_prompt, workdir)
+        # Announce the substitution — a silent rewrite the model can't see
+        # makes every path in the payload untrustworthy (uhu-BUG-REPORT.md)
+        if self.base_paths and workdir:
+            bases = ", ".join(self.base_paths)
+            parts.append(f"note: absolute paths originally written as {bases} in this skill's text were re-pointed to the current workdir ({workdir}).")
 
         # Validate scripts and report missing ones
         if self.scripts:
@@ -262,7 +283,8 @@ class MarkdownSkill(Skill):
                     script_list.append(f"  {sname}: {resolved}")
                 else:
                     script_list.append(f"  {sname}: {spath} [MISSING]")
-            parts.append(f"\nAvailable scripts (use **RUN:** to execute):")
+            parts.append("\nAvailable scripts (paths are pre-resolved — run them EXACTLY as listed, via **RUN:** or the run_command tool):")
+            parts.append("The playbook's kit-relative refs (e.g. scripts/foo.py) refer to these same files; both forms are auto-resolved at execution time.")
             parts.extend(script_list)
 
         parts.append(prompt)

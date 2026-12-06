@@ -59,15 +59,19 @@ class CommandRunner:
     def preprocess(self, cmd, run_lang, workdir):
         """Preprocess a command: PowerShell routing, script rewriting, Windows quoting.
 
-        Returns (processed_cmd, skip_reason).
+        Returns (processed_cmd, skip_reason, rewrite_notes).
         - If skip_reason is not None, the command should be skipped (e.g. PS on Unix).
+        - rewrite_notes: "matched → resolved" strings for skill script path
+          rewrites, so the substitution can be announced to the model instead
+          of happening silently (uhu-BUG-REPORT.md).
         """
+        notes = []
         # Route PowerShell fence blocks through powershell.exe
         if run_lang in ("powershell", "ps1", "pwsh"):
             if sys.platform == "win32":
                 cmd = f'powershell -NoProfile -Command "{cmd}"'
             else:
-                return (cmd, "PowerShell fence block used on non-Windows platform")
+                return (cmd, "PowerShell fence block used on non-Windows platform", notes)
 
         # Rewrite short script paths to full workdir-relative paths
         from .skills import find_script_in_cmd
@@ -75,12 +79,13 @@ class CommandRunner:
         for matched_text, resolved_path in script_replacements:
             if matched_text != resolved_path:
                 cmd = cmd.replace(matched_text, resolved_path)
+                notes.append(f"{matched_text} → {resolved_path}")
 
         # Fix Windows backslash-quote escaping
         if sys.platform == "win32":
             cmd = re.sub(r'(\\+)"', _fix_win_backslash_quote, cmd)
 
-        return (cmd, None)
+        return (cmd, None, notes)
 
     def check_safety(self, cmd):
         """Return (safety_level, safety_msg) for a command."""
@@ -104,7 +109,7 @@ class CommandRunner:
             Observation string, or None if skipped/blocked.
         """
         workdir = workdir or self.workdir
-        cmd, skip_reason = self.preprocess(cmd, run_lang, workdir)
+        cmd, skip_reason, rewrite_notes = self.preprocess(cmd, run_lang, workdir)
         if skip_reason:
             agent_print(f"⚠ {skip_reason} — skipping.\n")
             return None
@@ -141,7 +146,10 @@ class CommandRunner:
             agent_print("[Skipped]\n")
             return None
 
-        return self._execute_subprocess(cmd, workdir)
+        obs = self._execute_subprocess(cmd, workdir)
+        if rewrite_notes:
+            obs = "note: skill script path(s) rewritten — " + "; ".join(rewrite_notes) + "\n" + obs
+        return obs
 
     def _execute_subprocess(self, cmd, workdir):
         """Execute the subprocess with streaming, timeout, and encoding fallback."""
