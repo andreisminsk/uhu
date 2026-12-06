@@ -554,7 +554,7 @@ uhu --no-autosave --no-cache
 | `--no-agent`      | off (agent on)             | Disable agentic coder mode                                               |
 | `--workdir`       | `.`                        | Working directory for file operations                                    |
 | `--no-tools`      | off (tools on)             | Disable structured tool calls                                            |
-| `--tools-mode`    | `hybrid`                   | How the model issues actions: `native` (all via tool calls), `hybrid` (default — file content via FILE/WRITE/EDIT text blocks for transparency: diffs, review, rollback; file tools as backup; other tools native), `text` (no native tool calls, text protocol only) |
+| `--tools-mode`    | `hybrid`                   | How the model issues actions: `native` (all via tool calls), `hybrid` (default — file content via FILE/WRITE/EDIT text blocks for transparency: diffs, review, rollback; file tools as backup; other tools native), `text` (no native tool calls, text protocol only). On OpenAI-compatible backends (`--api-openai`) native/hybrid send the `tools` array without a capability probe — a non-tool-calling server just ignores it; on Ollama, native solicitation requires the model's `tools` capability via `/api/tags` (else downgraded with a warning banner) |
 | `--skills`        | off                        | Enable skill invocations                                                 |
 | `--skills-dir`    | `./.skills`                | Custom skill definitions directory                                       |
 | `--no-autosave`   | off                        | Disable automatic session saving                                         |

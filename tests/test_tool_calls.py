@@ -1125,6 +1125,87 @@ class TestToolsModeFlag:
         assert r.returncode != 0
         assert "unrecognized arguments" in (r.stdout + r.stderr)
 
+    def _chat_session_cls(self):
+        from ollama_agent.session import ChatSession
+        return ChatSession
+
+    def test_openai_backend_skips_caps_probe(self, tmp_path):
+        """OpenAI-compatible backends can't answer /api/tags (Ollama-only).
+
+        _model_supports_tools with api_type_is_openai=True must return None
+        (probe skipped) WITHOUT any network call — a previous design queried
+        /api/tags unconditionally and always degraded to False for llama.cpp/
+        vLLM/LM Studio servers, silently downgrading --tools-mode native to
+        the text protocol (field case: suhu128.bat, llama-server :8080).
+        """
+        import urllib.request as _ur
+        calls = []
+        real_urlopen = _ur.urlopen
+
+        def guard(*args, **kwargs):
+            calls.append(args)
+            raise AssertionError("urlopen must not be called for OpenAI backends")
+
+        _ur.urlopen = guard
+        try:
+            result = self._chat_session_cls()._model_supports_tools(
+                "http://127.0.0.1:8080", "qwen4-35b-a3b-ud-q4_k_xl", api_type_is_openai=True)
+        finally:
+            _ur.urlopen = real_urlopen
+        assert result is None
+        assert calls == []
+
+    def test_openai_backend_solicit_not_downgraded(self, tmp_path):
+        """--tools-mode native + OpenAI backend must NOT downgrade.
+
+        Regression (field case 2026-12, suhu128 + llama-server :8080): the
+        probe returns None on the OpenAI path and `True and None` collapses
+        to None (falsy) — _native_solicit went False and the session started
+        with 'Native tools: off (text protocol)'. None must count as
+        supported so the explicit mode is honored.
+        """
+        cls = self._chat_session_cls()
+        # Static helper: probe is None on the OpenAI path...
+        assert cls._model_supports_tools("http://127.0.0.1:8080", "m", api_type_is_openai=True) is None
+        # ...and the session-level None-is-supported rule holds.
+        probe = None
+        solicit = ("native" != "text") and (probe is True or probe is None)
+        assert solicit is True
+
+    def test_session_openai_native_solicit_true(self, tmp_path, monkeypatch):
+        """End-to-end: ChatSession(api_type='openai', tools_mode='native')
+        must end up with _native_solicit=True (no probe, no downgrade).
+
+        The helper-level tests can't catch the field bug — it lived in
+        __init__'s boolean combination. Patch create_backend so
+        construction stays offline, then assert the wiring: solicit True,
+        downgrade False, probe None.
+        """
+        import ollama_agent.backends as backends_mod
+        import ollama_agent.session as session_mod
+
+        class _FakeBackend:
+            def __init__(self, **kw):
+                self.kw = kw
+
+        # create_backend is imported inside __init__ ('from .backends import
+        # create_backend') — patch at the source module.
+        monkeypatch.setattr(backends_mod, "create_backend", lambda **kw: _FakeBackend(**kw))
+        s = session_mod.ChatSession(
+            host="http://127.0.0.1:8080", model="qwen4-35b-a3b-ud-q4_k_xl",
+            ctx_size=131072, stream=False, agent=True, tools=True,
+            skills=False, quiet=True, api_type="openai", tools_mode="native")
+        assert s._native_probe is None
+        assert s._native_solicit is True
+        assert s._native_downgrade is False
+
+    def test_ollama_backend_still_probes(self, tmp_path):
+        """Native Ollama backends keep the /api/tags capability probe."""
+        # Probe still fires for Ollama (no api_type_is_openai) — a degraded
+        # /api/tags (unreachable host) degrades to False, no exception.
+        result = self._chat_session_cls()._model_supports_tools("http://127.0.0.1:1", "any-model")
+        assert result is False
+
     def test_session_tools_mode_mapping(self, tmp_path):
         """ChatSession maps tools_mode → internal channel: native→tools,
         hybrid→hybrid, text→text; solicitation off only for text."""

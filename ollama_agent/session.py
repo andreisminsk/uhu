@@ -125,7 +125,17 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         # no config fallback (owner decision — session 2).
         self.tools_mode = tools_mode
         self._native_channel = "tools" if tools_mode == "native" else tools_mode
-        self._native_solicit = (tools_mode != "text") and self._model_supports_tools(host, model)
+        api_type_native = api_type == "openai"  # native tools assumed on OpenAI-compatible backends
+        # Probe verdict (Ollama only): True = /api/tags says 'tools'; False =
+        # /api/tags reachable but no capability; None = probe failed/skipped.
+        self._native_probe = self._model_supports_tools(host, model, api_type_is_openai=api_type_native)
+        # None (OpenAI path, no probe) counts as supported — a server that
+        # can't honor the tools param simply ignores it. NOTE: do NOT write
+        # `(mode != "text") and probe` here — `True and None` is None (falsy),
+        # which silently downgraded --tools-mode native (field case 2026-12).
+        self._native_solicit = (tools_mode != "text") and (
+            self._native_probe is True or (api_type_native and self._native_probe is None))
+        self._native_downgrade = (tools_mode in ("native", "hybrid") and not self._native_solicit)
         # Channel-mixing counter (hybrid mode): marker-name steering events.
         # 1st → yellow warning; 3rd → persistent notice suggesting --tools-mode native.
         self._mix_events = 0
@@ -472,13 +482,23 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         return schemas or None
 
     @staticmethod
-    def _model_supports_tools(host, model):
+    def _model_supports_tools(host, model, api_type_is_openai=False):
         """Check the model's 'tools' capability via /api/tags (cached per host).
 
-        Native solicitation is only worthwhile for tool-capable models; for
-        others the text protocol stays primary. Connection failures degrade
-        to False (text mode) — never block session start.
+        Ollama backends: probe /api/tags capabilities — native solicitation is
+        only worthwhile for tool-capable models. Probe failure degrades to
+        False (text mode) — never block session start.
+
+        OpenAI-compatible backends (api_type_is_openai): /api/tags is an
+        Ollama-only endpoint; llama.cpp/vLLM/LM Studio servers can't answer it.
+        Assume native tools ARE supported so --tools-mode native/hybrid works
+        as requested — a non-tool-calling server simply ignores the `tools`
+        param. Probe skipped entirely (no wasted 10s timeout per host).
+
+        Return value: bool supported OR None (probe skipped — OpenAI path).
         """
+        if api_type_is_openai:
+            return None  # no probe; solicitation decided by caller
         cache = ChatSession._tools_cap_cache
         key = (host, model)
         if key in cache:
@@ -571,7 +591,14 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         self._cross_sig_rounds = {}
         # Re-evaluate native solicitation for the NEW model (capability may
         # differ), then pass the schemas to the fresh backend.
-        self._native_solicit = (getattr(self, 'tools_mode', 'hybrid') != "text") and self._model_supports_tools(host, model)
+        # OpenAI-compatible backends: /api/tags is Ollama-only — no probe,
+        # solicit when the mode asked for it (server just ignores `tools`).
+        api_type_native = self._api_type == "openai"
+        self._native_probe = self._model_supports_tools(host, model, api_type_native)
+        self._native_solicit = (getattr(self, 'tools_mode', 'hybrid') != "text") and (
+            self._native_probe is True or (api_type_native and self._native_probe is None))
+        self._native_downgrade = (getattr(self, 'tools_mode', 'hybrid') in ("native", "hybrid")
+                                  and not self._native_solicit)
 
         self._backend = create_backend(
             api_type=api_type, host=host, model=model, ctx_size=ctx_size,
@@ -1351,6 +1378,14 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 native_part = f" | Native tools: on ({getattr(self, 'tools_mode', 'hybrid')})"
             else:
                 native_part = " | Native tools: off (text protocol)"
+                mode_requested = getattr(self, 'tools_mode', 'hybrid')
+                if getattr(self, '_native_downgrade', False):
+                    probe = getattr(self, '_native_probe', None)
+                    if probe is None:
+                        why = f"{self._api_type} backend — /api/tags probe not applicable"
+                    else:
+                        why = "model lacks 'tools' capability on /api/tags"
+                    agent_print(f"[⚠ --tools-mode {mode_requested} downgraded to text protocol: {why}]")
         agent_print(f"Connected | {backend_info} | Model: {self.model} | "
               f"Context: {self.ctx_size}{think_part}{topp_part} | Stream: {self.stream} | Agent: {self.agent} | "
               f"Tools: {self.tools}{native_part} | Skills: {self.skills} | Thinking: {self.thinking} | "
