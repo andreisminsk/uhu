@@ -69,16 +69,18 @@ class NpmBuildTool:
             return f"Error: no package.json in '{cwd_rel}' (workdir: {workdir})"
 
         cmd = ["npm", "run", script] + args
+        # subprocess.run(timeout=...) kills only npm.cmd; the node process it
+        # spawns holds the pipe handles and hangs communicate() forever
+        # (field-found 2026-12-13). run_with_timeout kills the whole tree.
+        from ..process import run_with_timeout
         try:
-            proc = subprocess.run(
-                cmd, cwd=full_cwd, capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=timeout,
-                shell=(os.name == "nt"),
-            )
-        except subprocess.TimeoutExpired:
-            return f"Error: npm run {script} timed out after {timeout}s (cwd: {cwd_rel})"
+            proc = run_with_timeout(cmd, timeout=timeout, cwd=full_cwd,
+                                    shell=(os.name == "nt"))
         except FileNotFoundError:
             return "Error: npm not found — is Node.js installed?"
+
+        if proc.timed_out:
+            return f"Error: npm run {script} timed out after {timeout}s (cwd: {cwd_rel})"
 
         out = (proc.stdout or "")
         err = (proc.stderr or "")

@@ -174,18 +174,18 @@ class RunCommandTool:
             except Exception:
                 pass
 
+        # subprocess.run(timeout=...) kills only the direct child; grandchildren
+        # holding the pipe handles make its internal communicate() hang forever
+        # (field-found 2026-12-13). run_with_timeout kills the whole tree.
+        from ..process import run_with_timeout
         try:
-            proc = subprocess.run(
+            proc = run_with_timeout(
                 shell_cmd if isinstance(shell_cmd, list) else command,
-                shell=isinstance(shell_cmd, str),
-                capture_output=True,
-                cwd=cwd,
                 timeout=timeout,
+                cwd=cwd,
+                text=False,
+                shell=isinstance(shell_cmd, str),
             )
-        except subprocess.TimeoutExpired:
-            return (f"Error: Command timed out after {timeout:g}s. "
-                    f"For long-running commands, use job_submit with a 'command' parameter, "
-                    f"or increase the 'timeout' parameter.")
         except FileNotFoundError as e:
             return f"Error: Command not found: {e}"
         except Exception as e:
@@ -197,6 +197,11 @@ class RunCommandTool:
                     os.unlink(temp_script)
                 except Exception:
                     pass
+
+        if proc.timed_out:
+            return (f"Error: Command timed out after {timeout:g}s. "
+                    f"For long-running commands, use job_submit with a 'command' parameter, "
+                    f"or increase the 'timeout' parameter.")
 
         # Decode output with fallback
         def _decode(raw):

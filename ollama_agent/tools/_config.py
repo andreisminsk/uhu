@@ -29,7 +29,8 @@ DEFAULT_CONFIG = {
             "model": "glm-5.3-flash:cloud",
             "api_type": "ollama",
             "api_key": "ollama",
-            "timeout": 120
+            "timeout": 120,
+            "max_tokens": 4096
         },
         "google_calendar": {
             "credentials_path": "~/.uhu/.secrets/gs-cred.json",

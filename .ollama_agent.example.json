@@ -92,9 +92,11 @@
     "image_analysis": {
       "base_url": "http://localhost:11434/",
       "model": "glm-5.3-flash:cloud",
-      "_comment": "api_type: 'ollama' for native API, 'openai' for OpenAI-compatible endpoint",
+      "_comment": "api_type: 'ollama' for native API, 'openai' for OpenAI-compatible endpoint; api_key — literal key or ${VAR}; max_tokens (OpenAI path) caps output — thinking models can burn it on hidden reasoning",
       "api_type": "ollama",
-      "api_key": "ollama"
+      "api_key": "ollama",
+      "timeout": 120,
+      "max_tokens": 4096
     },
     "google_calendar": {
       "credentials_path": "gs-cred.json",

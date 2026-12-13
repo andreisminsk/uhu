@@ -9,6 +9,14 @@ Fix: _ptk_output_no_cpr() — output built with enable_cpr=False.
 
 from ollama_agent.input_utils import _ptk_output_no_cpr
 
+from conftest import real_console_available
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not real_console_available(),
+    reason="needs a real Windows console handle — run with -s (see conftest.py)",
+)
+
 
 def test_output_created_with_cpr_disabled():
     out = _ptk_output_no_cpr()

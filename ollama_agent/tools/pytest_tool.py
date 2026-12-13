@@ -64,15 +64,17 @@ class PytestTool:
 
         cmd = [sys.executable, "-m", "pytest", path, "-q", "--tb=short", "-rf"] + args
 
+        # subprocess.run(timeout=...) kills only pytest's python; test-spawned
+        # children holding the pipe handles make its communicate() hang forever
+        # (field-found 2026-12-13). run_with_timeout kills the whole tree.
+        from ..process import run_with_timeout
         try:
-            proc = subprocess.run(
-                cmd, cwd=workdir, capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            return f"Error: pytest timed out after {timeout}s (path: {path})"
+            proc = run_with_timeout(cmd, timeout=timeout, cwd=workdir)
         except FileNotFoundError as e:
             return f"Error running pytest: {e}"
+
+        if proc.timed_out:
+            return f"Error: pytest timed out after {timeout}s (path: {path})"
 
         out = (proc.stdout or "")
         err = (proc.stderr or "")

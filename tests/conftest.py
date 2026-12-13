@@ -16,6 +16,13 @@ skip with a clear reason. Run them with -s (or --capture=no) to execute:
 
 import sys
 
+# Interactive SIGINT diagnostic scripts (sigint_test*.py, sigint_trace.py) are
+# meant to be run standalone: they build a prompt_toolkit PromptSession at
+# module level and wait for keystrokes. They match pytest's *_test.py pattern,
+# so under capture they crash collection with NoConsoleScreenBufferError and
+# break the whole suite (field-found 2026-12-13). Exclude them from collection.
+collect_ignore_glob = ["sigint_*.py"]
+
 
 def real_console_available():
     """True when STD_INPUT is a real Windows console handle (not a pipe)."""

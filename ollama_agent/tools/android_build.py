@@ -258,16 +258,17 @@ class AndroidBuildTool:
         if args:
             cmd.extend(args.split())
 
+        # subprocess.run(timeout=...) kills only the gradlew wrapper; the
+        # Gradle daemon/worker JVMs hold the pipe handles and hang
+        # communicate() forever (field-found 2026-12-13). run_with_timeout
+        # kills the whole tree.
+        from ..process import run_with_timeout
         try:
-            result = subprocess.run(
-                cmd,
-                cwd=workdir,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
+            result = run_with_timeout(cmd, timeout=timeout, cwd=workdir, env=env)
         except subprocess.TimeoutExpired:
+            return f"Gradle command timed out after {timeout}s\nTask: {task}"
+
+        if result.timed_out:
             return f"Gradle command timed out after {timeout}s\nTask: {task}"
 
         output = result.stdout or ""

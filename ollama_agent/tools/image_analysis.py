@@ -21,11 +21,13 @@ class ImageAnalysisTool:
         "prompt": {"type": "string", "description": "Question or instruction about the image (default: describe in detail)", "required": False},
         "model": {"type": "string", "description": "Override the configured model", "required": False},
         "timeout": {"type": "integer", "description": "Override the configured timeout in seconds (default 120)", "required": False},
+        "max_tokens": {"type": "integer", "description": "Max output tokens (OpenAI-compatible path; default from config or 4096)", "required": False},
     }
     description = (
         "Analyze an image file using a vision-capable model. "
         "Params: {\"path\": \"<file_path>\", \"prompt\": \"<optional question>\", "
-        "\"model\": \"<optional model override>\", \"timeout\": \"<optional timeout in seconds>\"}"
+        "\"model\": \"<optional model override>\", \"timeout\": \"<optional timeout in seconds>\", "
+        "\"max_tokens\": \"<optional max output tokens>\"}"
     )
     system_prompt = (
         "## image-analysis\n"
@@ -34,7 +36,8 @@ class ImageAnalysisTool:
         "- path (string, required): Path to the image file (use /attach-bin first to make the model aware of it)\n"
         "- prompt (string, optional, default \"Describe this image in detail.\"): Question or instruction about the image\n"
         "- model (string, optional): Override the configured model (default from .ollama_agent.json)\n"
-        "- timeout (integer, optional): Override the configured timeout in seconds (default: 120)"
+        "- timeout (integer, optional): Override the configured timeout in seconds (default: 120)\n"
+        "- max_tokens (integer, optional): Max output tokens (OpenAI-compatible path; default from config or 4096)"
     )
 
     def _get_tool_config(self, workdir=None):
@@ -79,10 +82,21 @@ class ImageAnalysisTool:
         if size > max_size:
             return f"[Error: Image too large ({size / (1024*1024):.1f} MB). Maximum: 20 MB]"
 
-        # Load config
-        base_url, model, api_type = self._get_tool_config(workdir)
-        # Allow per-call model override
+        # Load config (single load, shared by base_url/model/api_type/timeout/api_key/max_tokens)
+        from ._config import load_config, DEFAULT_CONFIG
+        config = load_config(workdir)
+        tool_config = config.get("tools", {}).get("image_analysis", DEFAULT_CONFIG["tools"]["image_analysis"])
+        base_url = tool_config.get("base_url", "http://localhost:11434/")
+        model = tool_config.get("model", "glm-5.3-flash:cloud")
+        api_type = tool_config.get("api_type", "ollama")
+        timeout = coerce_timeout(params.get("timeout") or tool_config.get("timeout", 120), default=120)
+        api_key = tool_config.get("api_key") or os.environ.get("OLLAMA_API_KEY") or "ollama"
+        max_tokens_cfg = tool_config.get("max_tokens", 4096)
+
+        # Per-call overrides
         model = params.get("model") or model
+        max_tokens = coerce_timeout(params.get("max_tokens") or max_tokens_cfg, default=4096)
+        max_tokens = int(max_tokens) if max_tokens else 4096
 
         # Read and base64 encode the image
         try:
@@ -91,28 +105,20 @@ class ImageAnalysisTool:
         except Exception as e:
             return f"[Error: Failed to read image: {e}]"
 
-        # Load timeout from config
-        from ._config import load_config, DEFAULT_CONFIG
-        config = load_config(workdir)
-        tool_config = config.get("tools", {}).get("image_analysis", DEFAULT_CONFIG["tools"]["image_analysis"])
-        timeout = coerce_timeout(params.get("timeout") or tool_config.get("timeout", 120), default=120)  # Default 120s timeout
-        api_key = tool_config.get("api_key", "ollama")
-        
-        def _call_with_timeout():
+        def _call():
             if api_type == "openai":
                 # Use OpenAI-compatible API
                 try:
                     from openai import OpenAI
                 except ImportError:
                     raise RuntimeError("openai package required for OpenAI API. Run: pip install openai")
-                
-                # Ensure /v1 suffix
-                api_base = base_url
+
+                # Ensure /v1 suffix (without duplicating it)
+                api_base = base_url.rstrip("/")
                 if not api_base.endswith("/v1"):
-                    api_base = api_base.rstrip("/") + "/v1"
-                
+                    api_base += "/v1"
                 client = OpenAI(base_url=api_base, api_key=api_key)
-                
+
                 # Build multimodal message for OpenAI API
                 messages = [{
                     "role": "user",
@@ -126,18 +132,29 @@ class ImageAnalysisTool:
                         }
                     ]
                 }]
-                
+
                 response = client.chat.completions.create(
                     model=model,
                     messages=messages,
-                    max_tokens=4096,
+                    max_tokens=max_tokens,
                     timeout=timeout
                 )
-                return response.choices[0].message.content
+                choice = response.choices[0]
+                content = getattr(choice.message, "content", None)
+                if not content or not content.strip():
+                    reasoning = getattr(choice.message, "model_extra", None) or {}
+                    hint = " (thinking tokens may have consumed the budget)" if reasoning.get("reasoning") or reasoning.get("reasoning_content") else ""
+                    raise RuntimeError(
+                        f"Empty completion{hint}. If this persists, raise max_tokens — "
+                        f"thinking models can burn the cap on hidden reasoning before a visible token"
+                    )
+                return content
             else:
-                # Use native Ollama API
+                # Native Ollama API — timeout passed to the client so the HTTP
+                # request self-terminates and the timed-out worker thread exits
+                # instead of leaking.
                 from ollama import Client
-                client = Client(host=base_url)
+                client = Client(host=base_url, timeout=timeout)
                 response = client.chat(
                     model=model,
                     messages=[{
@@ -147,33 +164,44 @@ class ImageAnalysisTool:
                     }]
                 )
                 return response["message"]["content"]
-        
-        # Execute with timeout using threading
+
+        # Execute with timeout using threading; on timeout the worker returns a
+        # clear error but the daemon thread dies with the process.
         import threading
         result_holder = [None]
         error_holder = [None]
         done_event = threading.Event()
-        
+
         def _worker():
             try:
-                result_holder[0] = _call_with_timeout()
+                result_holder[0] = _call()
             except Exception as e:
                 error_holder[0] = e
+            else:
+                # Defensive: an API that returns an empty/None content with no
+                # exception (some gateways do) still surfaces a clear error.
+                if not result_holder[0] or not str(result_holder[0]).strip():
+                    error_holder[0] = RuntimeError(
+                        "Empty response from vision model (no exception). "
+                        "If this persists, raise max_tokens — thinking models can burn the output cap "
+                        "on hidden reasoning before a visible token"
+                    )
+                    result_holder[0] = None
             finally:
                 done_event.set()
-        
+
         try:
             worker = threading.Thread(target=_worker, daemon=True)
             worker.start()
-            
+
             if not done_event.wait(timeout=timeout):
-                return f"[Error: Image analysis timed out after {timeout}s (model: {model}, api_type: {api_type})]"
-            
+                return f"[Error: Image analysis timed out after {timeout:g}s (model: {model}, api_type: {api_type})]"
+
             if error_holder[0]:
                 raise error_holder[0]
 
             return f"[image-analysis | model: {model} | base_url: {base_url} | api_type: {api_type}]\n\n{result_holder[0]}"
-            
+
         except KeyboardInterrupt:
             raise
         except Exception as e:

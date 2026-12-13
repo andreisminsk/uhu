@@ -755,13 +755,13 @@ Available when running with tools enabled (default):
 | `replace_in_file` | No           | Surgical search/replace edits in files (optional `"all": true` per replacement to replace every occurrence)            |
 | `copy_file`       | No           | Copy files or directories                                                                                              |
 | `move_file`       | No           | Move/rename files or directories                                                                                       |
-| `run_command`     | No           | Execute shell commands with structured output                                                                          |
+| `run_command`     | No           | Execute shell commands with structured output (timeout kills the whole process tree — grandchildren holding pipes can't hang the call) |
 | `git`             | Yes          | Read-only git operations (status, diff, log)                                                                           |
 | `web_search`      | No           | Search the web via DuckDuckGo (requires `ddgs` package for reliable results)                                            |
 | `google_search`   | Yes          | Search the web via Google Custom Search API (⚠️ deprecated for new projects; requires API key + CX in config, `enabled: false` by default) |
 | `web_fetch`       | No           | Fetch and extract web page content                                                                                     |
 | `http_request`    | No           | Make HTTP requests (GET, POST, etc.)                                                                                   |
-| `image_analysis`  | No           | Analyze images via vision model (optional `model` param overrides config)                                              |
+| `image_analysis`  | No           | Analyze images via vision model (optional `model` param overrides config; native Ollama or OpenAI-compatible multimodal API via `tools.image_analysis.api_type` — the OpenAI path requires the `openai` extra; `max_tokens` caps output on the OpenAI path — thinking models may need a higher value) |
 | `google_calendar` | No           | Manage Google Calendar events                                                                                          |
 | `weather`         | Yes          | Weather forecast via wttr.in (no API key)                                                                             |
 | `token_count`     | Yes          | Estimate token count for text or a file (chars/4, words×1.3, tiktoken)                                               |
@@ -770,7 +770,7 @@ Available when running with tools enabled (default):
 | `llm_query`       | No           | Send prompts to a secondary LLM                                                                                        |
 | `browser`         | No           | Playwright browser automation with stealth support (navigate, extract, screenshot, PDF, click, fill, scroll, evaluate) |
 | `ui_automation`   | Partial      | Automate native desktop apps: list windows, focus, send keystrokes, click, capture screen/window/region to PNG (Windows/macOS/Linux) |
-| `android_build`   | No           | Android build environment detection and Gradle execution                                                               |
+| `android_build`   | No           | Android build environment detection and Gradle execution (timeout kills the whole process tree)                        |
 | `model_test`      | No           | Test model compatibility with the uhu harness                                                                          |
 | `job_submit`      | No           | Submit long-running background jobs (video processing, model analysis, custom commands)                              |
 | `job_list`        | Yes          | List background jobs with status and progress                                                                          |
@@ -955,7 +955,7 @@ Experimental scripts and analysis for large models, kept out of the core package
 
 ### Test Coverage
 
-Tests are in `tests/` and run with `python -m pytest tests/ -v`:
+Tests are in `tests/` and run with `python -m pytest tests/ -v` (console-dependent tests skip cleanly under capture; run them with `-s` to execute):
 
 | File | Tests | Coverage |
 |---|---|---|
