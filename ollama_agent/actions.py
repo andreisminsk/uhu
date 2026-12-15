@@ -88,6 +88,27 @@ class ActionMixin:
         return self._safety.check(cmd)
 
     @staticmethod
+    def _effective_shell_command(tool_name, params):
+        """Extract the shell command a tool call will execute, or None.
+
+        Returns the command string for safety gating:
+        - run_command: params['command']
+        - job_submit subprocess mode: params['command']
+        - job_submit tool-wrap mode wrapping run_command: params['params']['command']
+        None for tools that don't execute shell commands (no gate needed).
+        """
+        if tool_name == "run_command":
+            return params.get("command", "")
+        if tool_name == "job_submit":
+            if params.get("command"):
+                return params["command"]
+            if params.get("tool") == "run_command":
+                inner = params.get("params") or {}
+                if isinstance(inner, dict):
+                    return inner.get("command", "")
+        return None
+
+    @staticmethod
     def _get_base_command(cmd):
         """Extract the base command name from a shell command string."""
         return get_base_command(cmd)
@@ -290,11 +311,14 @@ class ActionMixin:
             except Exception:
                 pass
 
-        # Safety check for run_command tool — block/warn on dangerous commands
+        # Safety check for shell-executing tools — block/warn on dangerous
+        # commands. Covers run_command directly, and job_submit in both modes:
+        # subprocess ('command' param) and tool-wrap ('tool': 'run_command'),
+        # which otherwise bypass the gate by running in a worker thread.
         safety_confirmed = False
-        if tool_name == "run_command":
-            cmd = params.get("command", "")
-            safety_level, safety_msg = self._check_command_safety(cmd)
+        shell_cmd = self._effective_shell_command(tool_name, params)
+        if shell_cmd is not None:
+            safety_level, safety_msg = self._check_command_safety(shell_cmd)
             if safety_level == 'blocked':
                 agent_print(f"⛔ {safety_msg}\n")
                 return None
@@ -302,14 +326,14 @@ class ActionMixin:
             if safety_level == 'warning':
                 agent_print(f"{safety_msg}")
                 params_details = f"[Tool details]\n  name: {tool_name}\n  params:\n{json.dumps(params, indent=4, ensure_ascii=False)}{tool_extra_details and chr(10) + tool_extra_details}"
-                if not self._confirm_or_auto(f"[CONFIRM DESTRUCTIVE] {tool_name}({params_preview})", cmd=cmd, diff_text=params_details, force_confirm=True):
+                if not self._confirm_or_auto(f"[CONFIRM DESTRUCTIVE] {tool_name}({params_preview})", cmd=shell_cmd, diff_text=params_details, force_confirm=True):
                     agent_print("[Skipped]\n")
                     return None
                 safety_confirmed = True
             elif safety_level == 'chain':
                 agent_print(f"{safety_msg}")
                 params_details = f"[Tool details]\n  name: {tool_name}\n  params:\n{json.dumps(params, indent=4, ensure_ascii=False)}{tool_extra_details and chr(10) + tool_extra_details}"
-                if not self._confirm_or_auto(f"[TOOL] {tool_name}({params_preview})", cmd=cmd, diff_text=params_details):
+                if not self._confirm_or_auto(f"[TOOL] {tool_name}({params_preview})", cmd=shell_cmd, diff_text=params_details):
                     agent_print("[Skipped]\n")
                     return None
                 safety_confirmed = True
