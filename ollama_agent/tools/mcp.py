@@ -15,6 +15,7 @@ import os
 import shutil
 import queue
 import subprocess
+import time
 from ..actions import agent_print
 import threading
 import uuid
@@ -353,11 +354,27 @@ class SSETransport:
         except (json.JSONDecodeError, ValueError):
             pass
 
-        try:
-            result = self._response_queue.get(timeout=self.timeout)
-        except queue.Empty:
-            raise MCPConnectionError(
-                f"MCP server '{self.name}' did not respond within {self.timeout}s")
+        # Id matching (Ctrl+C fix, 2026-12-17): a late response to an
+        # abandoned request (user interrupted the call with Ctrl+C, or it
+        # timed out) used to be consumed by the NEXT call as its own result
+        # — wrong output attributed to the wrong tool. Drain non-matching
+        # ids and keep waiting for ours. Id-less responses keep the old
+        # accept-first behavior for servers that don't echo ids.
+        deadline = time.monotonic() + self.timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MCPConnectionError(
+                    f"MCP server '{self.name}' did not respond within {self.timeout}s")
+            try:
+                result = self._response_queue.get(timeout=remaining)
+            except queue.Empty:
+                raise MCPConnectionError(
+                    f"MCP server '{self.name}' did not respond within {self.timeout}s")
+            if isinstance(result, dict) and result.get("id") is not None \
+                    and result.get("id") != request_id:
+                continue  # stale response to an abandoned request — drain it
+            break
         if "result" in result:
             return result["result"]
         elif "error" in result:
@@ -568,6 +585,8 @@ class StdioTransport:
         self._initialized = False
         self._request_id = 0
         self._lock = threading.Lock()
+        self._response_queue = None
+        self._reader_thread = None
 
     def _resolve_command(self):
         """Resolve the command via PATH (handles npx → npx.cmd on Windows)."""
@@ -595,6 +614,16 @@ class StdioTransport:
         except OSError as e:
             raise MCPConnectionError(
                 f"failed to start MCP server '{self.name}': {resolved}: {e}")
+
+        # Reader thread (Ctrl+C/timeout fix, 2026-12-17): stdout.readline()
+        # is uninterruptible and unbounded — a hung server blocked the call
+        # forever (self.timeout was never enforced on reads) and Ctrl+C left
+        # the wait unbreakable. The daemon reader moves blocking reads off
+        # the main thread; _send_and_receive waits on a queue that is both
+        # timed and interruptible.
+        self._response_queue = queue.Queue()
+        self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._reader_thread.start()
 
         init_result = self._send_request("initialize", {
             "protocolVersion": "2025-03-26",
@@ -631,33 +660,82 @@ class StdioTransport:
     def _send_and_receive(self, payload):
         if not self._process or self._process.poll() is not None:
             raise MCPConnectionError(f"MCP server '{self.name}' process is not running")
+        if self._response_queue is None:
+            raise MCPConnectionError(f"MCP server '{self.name}' is not connected")
         self._write_line(json.dumps(payload))
-        # Read until the response to OUR request arrives. Server-initiated
-        # requests/notifications (sampling, roots, pings, log messages) are
-        # answered or ignored inline — uhu supports no server→client features.
-        for _ in range(64):
-            response_line = self._process.stdout.readline()
-            if not response_line:
-                stderr = ""
-                try:
-                    stderr = self._process.stderr.read().decode("utf-8", errors="replace")
-                except Exception:
-                    pass
-                raise MCPConnectionError(f"MCP server '{self.name}' closed connection. stderr: {stderr[:500]}")
+        request_id = payload.get("id")
+        # Id matching (Ctrl+C fix, 2026-12-17): a late response to an
+        # abandoned request (user interrupted the call with Ctrl+C, or it
+        # timed out) used to be consumed by the NEXT call as its own result
+        # — wrong output attributed to the wrong tool. Drain non-matching
+        # ids and wait for ours under the configured timeout (previously
+        # self.timeout was NEVER enforced on reads — readline() blocked
+        # forever on a hung server). Id-less responses keep the old
+        # accept-first behavior for servers that don't echo ids.
+        deadline = time.monotonic() + self.timeout
+        drained = 0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MCPConnectionError(
+                    f"MCP server '{self.name}' did not respond within {self.timeout}s")
             try:
-                data = json.loads(response_line.decode("utf-8") if isinstance(response_line, bytes) else response_line)
-            except (json.JSONDecodeError, UnicodeDecodeError) as e:
-                raise MCPConnectionError(f"MCP server '{self.name}' returned invalid JSON: {e}")
-            if self._handle_server_message(data):
-                continue
-            if "result" in data:
-                return data["result"]
-            elif "error" in data:
-                error = data["error"]
+                item = self._response_queue.get(timeout=remaining)
+            except queue.Empty:
+                raise MCPConnectionError(
+                    f"MCP server '{self.name}' did not respond within {self.timeout}s")
+            if isinstance(item, Exception):
+                raise item
+            if isinstance(item, dict) and item.get("id") is not None \
+                    and item.get("id") != request_id:
+                drained += 1
+                if drained > 64:
+                    raise MCPConnectionError(
+                        f"MCP server '{self.name}' sent too many unsolicited messages")
+                continue  # stale response to an abandoned request — drain it
+            if "result" in item:
+                return item["result"]
+            elif "error" in item:
+                error = item["error"]
                 raise MCPError(f"MCP error {error.get('code')}: {error.get('message')}")
-            return data
-        raise MCPConnectionError(
-            f"MCP server '{self.name}' sent too many unsolicited messages")
+            return item
+
+    def _reader_loop(self):
+        """Daemon reader: parse server stdout into the response queue.
+
+        Server-initiated requests/notifications (sampling, roots, pings, log
+        messages) are answered or ignored inline — uhu supports no
+        server→client features. Fatal conditions (invalid JSON, EOF) are
+        pushed to the queue as exceptions so the waiting caller surfaces
+        them; the queue wait is timed and Ctrl+C-interruptible, unlike
+        readline() on the main thread.
+        """
+        proc = self._process
+        if proc is None or proc.stdout is None:
+            return
+        try:
+            for raw in proc.stdout:
+                try:
+                    data = json.loads(
+                        raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+                except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                    self._response_queue.put(MCPConnectionError(
+                        f"MCP server '{self.name}' returned invalid JSON: {e}"))
+                    return
+                if not self._handle_server_message(data):
+                    self._response_queue.put(data)
+        except Exception as e:
+            self._response_queue.put(MCPConnectionError(
+                f"MCP server '{self.name}' read failed: {e}"))
+            return
+        # EOF — the server closed stdout (crashed or exited)
+        stderr = ""
+        try:
+            stderr = proc.stderr.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        self._response_queue.put(MCPConnectionError(
+            f"MCP server '{self.name}' closed connection. stderr: {stderr[:500]}"))
 
     def _write_line(self, message):
         if self._process and self._process.stdin:
@@ -675,6 +753,11 @@ class StdioTransport:
                 except Exception:
                     pass
         self._process = None
+        # Reap the reader daemon so a reconnect gets a fresh queue/thread
+        # (the old queue may still hold stale messages from this session).
+        if self._reader_thread is not None:
+            self._reader_thread.join(timeout=2)
+            self._reader_thread = None
 
     def reconnect(self):
         """Restart the server process and re-initialize the session."""
@@ -762,7 +845,7 @@ class MCPManager:
                 continue
             if not self.quiet:
                 agent_print(f"[MCP] Connecting to {server_name}...")
-            t = threading.Thread(target=_connect_server, args=(server_name, server_config))
+            t = threading.Thread(target=_connect_server, args=(server_name, server_config), daemon=True)
             t.start()
             threads.append(t)
 
