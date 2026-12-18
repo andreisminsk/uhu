@@ -306,6 +306,15 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         )
         if system_prompt:
             self.history.append({"role": "system", "content": system_prompt})
+        # Pre-flight native-tools probe (OpenAI backends, field case 2026-12-18,
+        # fifth report): detect servers that reject the tools param BEFORE the
+        # first user message. Without it, the first response is generated blind
+        # — the hybrid prompt stripped the text TOOL: docs, the native schemas
+        # were rejected mid-call — and the model correctly reports "the
+        # image-analysis tool isn't available in this session", falling back
+        # to shell workarounds. The post-call degrade in _call_model remains
+        # as the backstop (probe failure, mid-session drops).
+        self._probe_native_tools()
         if not self.quiet:
             for w in get_memory_warnings(self.workdir):
                 agent_print(f"[⚠ {w}]")
@@ -525,6 +534,17 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         """Call the model. Delegates to backend."""
         result = self._backend.call(self.history, stream=self.stream)
         content, eval_count = result[0], result[1]
+        # Sticky tools-drop degrade (field case 2026-12-18, gpt-6.3-astra): the
+        # server rejected the tools param in /v1/chat/completions — the backend
+        # fell back to the text protocol for the rest of the session. But the
+        # hybrid/native system prompt STRIPPED the text TOOL: protocol docs
+        # (they were replaced by native schemas the server just refused), so
+        # without a rebuild the model literally doesn't know how to call tools
+        # ("I don't see tools"). Degrade fully: flip solicitation off, rebuild
+        # the system prompt in text mode, and re-inject it. One-time; a fresh
+        # backend via /llm resets the drop and the notice.
+        if getattr(self._backend, '_tools_dropped', False) and not getattr(self, '_tools_drop_notified', False):
+            self._apply_tools_drop_degrade()
         # Phase 5 — snapshot native tool_calls for the process_actions merge.
         # Consumed exactly once per action round; /reset, /restore and /llm
         # swaps never leak stale calls into a later merge.
@@ -569,6 +589,77 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             self._output_tokens_total = getattr(self, '_output_tokens_total', 0) + out_tokens
         return content, eval_count
 
+    def _degrade_system_prompt_to_text(self, reinject=True):
+        """Rebuild the system prompt in text-protocol mode after a tools drop.
+
+        The hybrid/native prompt strips the text TOOL: protocol docs (native
+        schemas were supposed to carry them). With solicitation dead, the
+        model has no way to learn the text protocol — rebuild history[0] in
+        text mode (native_tools=False). Mid-conversation (reinject=True) the
+        rebuilt prompt is also re-injected as a fresh system message + ack so
+        the model immediately knows the TOOL: format (do_sober pattern); at
+        session start (reinject=False, pre-flight probe) history[0] alone is
+        enough — no conversation exists to refocus.
+        """
+        from .system_prompt import build_system_prompt
+        new_prompt = build_system_prompt(
+            self.workdir, agent=self.agent, tools=self.tools, skills=self.skills,
+            native_tools=False, native_channel="text"
+        )
+        if not new_prompt:
+            return
+        if self.history and self.history[0].get("role") == "system":
+            self.history[0]["content"] = new_prompt
+        else:
+            self.history.insert(0, {"role": "system", "content": new_prompt})
+        if reinject:
+            self.history.append({"role": "system", "content": new_prompt})
+            self.history.append({"role": "assistant",
+                                 "content": "Understood. I will use TOOL: text blocks for all tool calls from now on."})
+
+    def _apply_tools_drop_degrade(self, reinject=True):
+        """Full text-protocol degrade after the server rejected the tools param.
+
+        Flips solicitation off, marks the downgrade, rebuilds the system
+        prompt in text mode, and prints the one-time notice. Idempotence is
+        the caller's job (check _tools_drop_notified first).
+        """
+        self._tools_drop_notified = True
+        self._native_solicit = False
+        self._native_downgrade = True
+        self._degrade_system_prompt_to_text(reinject=reinject)
+        agent_print("[⚠ native tools rejected by server — switched to text protocol "
+                    "(FILE/WRITE/EDIT/RUN + TOOL: blocks) for this session]")
+
+    def _probe_native_tools(self):
+        """Pre-flight probe: does the server accept the tools param?
+
+        OpenAI-compatible backends solicit native tools optimistically (no
+        /api/tags capability probe exists there) — but some models reject
+        function tools outright in /v1/chat/completions (field case:
+        gpt-6.3-astra). Detect it with one minimal completion BEFORE the
+        first user message, so the text-protocol degrade lands in time
+        instead of after a blind first response. Costs one tiny request per
+        session start; on any probe failure the post-call backstop in
+        _call_model remains.
+        """
+        if getattr(self, "_api_type", None) != "openai":
+            return
+        if not (getattr(self, "tools", False) and getattr(self, "_native_solicit", False)):
+            return
+        backend = getattr(self, "_backend", None)
+        if backend is None or not getattr(backend, "_tools_schemas", None):
+            return
+        if not hasattr(backend, "_call_create"):
+            return
+        try:
+            backend._call_create(
+                [{"role": "user", "content": "Reply with exactly: OK"}], stream=False)
+        except Exception:
+            return  # probe failed — post-call backstop remains
+        if getattr(backend, "_tools_dropped", False) and not getattr(self, "_tools_drop_notified", False):
+            self._apply_tools_drop_degrade(reinject=False)
+
     def _rebuild_backend(self, api_type=None, model=None, ctx_size=None,
                          host=None, api_key=None, extra_body_path=None,
                          think_level=None):
@@ -589,6 +680,10 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         self._pending_native_calls = None
         # New model, new behavior — clear cross-message loop counts too.
         self._cross_sig_rounds = {}
+        # Tools-drop degrade state is per-backend: a fresh backend re-solicits
+        # (the new model may accept function tools), so reset the notice and
+        # the degraded prompt. The next _call_model re-evaluates the drop.
+        self._tools_drop_notified = False
         # Re-evaluate native solicitation for the NEW model (capability may
         # differ), then pass the schemas to the fresh backend.
         # OpenAI-compatible backends: /api/tags is Ollama-only — no probe,
@@ -625,6 +720,9 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         self._extra_body_path = extra_body_path or None
         self._log("system", f"[Backend switched: api={api_type} model={model} ctx={ctx_size} host={host} extra_body={extra_body_path or 'off'}]")
         self._log("system", f"[/llm model: {self.model} | ctx: {self.ctx_size}]")
+        # Fresh backend — re-probe: the new model may accept or reject the
+        # tools param (degrade state was reset above).
+        self._probe_native_tools()
 
     def _build_message(self, user_input):
         parts = self.pending_content[:]
@@ -1380,11 +1478,14 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 native_part = " | Native tools: off (text protocol)"
                 mode_requested = getattr(self, 'tools_mode', 'hybrid')
                 if getattr(self, '_native_downgrade', False):
-                    probe = getattr(self, '_native_probe', None)
-                    if probe is None:
-                        why = f"{self._api_type} backend — /api/tags probe not applicable"
+                    if getattr(self, '_tools_drop_notified', False):
+                        why = "server rejected the tools param"
                     else:
-                        why = "model lacks 'tools' capability on /api/tags"
+                        probe = getattr(self, '_native_probe', None)
+                        if probe is None:
+                            why = f"{self._api_type} backend — /api/tags probe not applicable"
+                        else:
+                            why = "model lacks 'tools' capability on /api/tags"
                     agent_print(f"[⚠ --tools-mode {mode_requested} downgraded to text protocol: {why}]")
         agent_print(f"Connected | {backend_info} | Model: {self.model} | "
               f"Context: {self.ctx_size}{think_part}{topp_part} | Stream: {self.stream} | Agent: {self.agent} | "

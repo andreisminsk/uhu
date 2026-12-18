@@ -151,8 +151,12 @@ def tools_system_prompt(enabled_names=None, workdir=None):
     for t in tools:
         parts.append(t.system_prompt)
         parts.append("")
-    parts.append("Use /attach-bin <path> to make the model aware of binary files (images, audio, etc.)")
-    parts.append("before using image-analysis or other binary-handling tools.")
+    parts.append("The image-analysis tool reads image files from disk itself — pass any valid")
+    parts.append("image path directly to it. /attach-bin is NOT required for image-analysis;")
+    parts.append("it only adds a file reference to chat context (useful when the user wants")
+    parts.append("to discuss the file, or for binary types the tools can't read).")
+    parts.append("NEVER ask the user to /attach-bin or /embed-bin a file before you can analyze")
+    parts.append("it — if you have a path, call the tool with it.")
     return "\n".join(parts)
 
 
@@ -174,8 +178,10 @@ def tools_native_prompt(channel="tools"):
         "escalate to browser for JS-rendered pages; http_request for APIs/raw HTTP; "
         "curl/wget in run_command is a last resort).\n"
         "- When asked to perform multiple operations, emit ALL tool calls in a single response.\n"
-        "- Use /attach-bin <path> to make the model aware of binary files (images, audio) "
-        "before using image-analysis or other binary-handling tools.\n"
+        "- The image-analysis tool reads image files from disk itself — pass any valid\n"
+        "  image path directly; /attach-bin is NOT required for it (that only adds\n"
+        "  a reference to chat context). NEVER ask the user to attach a file before\n"
+        "  you can analyze it — if you have a path, call the tool.\n"
         "- For commands that may take longer than 30s, use job_submit; then sleep, job_list, job_result.\n"
     ]
     if channel == "hybrid":

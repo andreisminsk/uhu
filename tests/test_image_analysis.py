@@ -84,10 +84,11 @@ def test_openai_type_end_to_end(tool, png_file, monkeypatch):
 
     out = tool.execute({"path": png_file}, workdir=os.getcwd())
     assert "an answer" in out
-    # /v1 suffix appended, api_key + max_tokens + timeout passed through
+    # /v1 suffix appended, api_key + max_completion_tokens + timeout passed through
+    # (modern param first; max_tokens is the fallback for older gateways)
     assert seen["base_url"].endswith("/v1") and "myvision.example:9000" in seen["base_url"]
     assert seen["api_key"] == "sk-config"
-    assert seen["max_tokens"] == 7777
+    assert seen["max_completion_tokens"] == 7777
     assert seen["timeout"] == 99
 
 
@@ -114,7 +115,7 @@ def test_max_tokens_from_config(tool, png_file, monkeypatch):
     seen = {}
     _fake_openai_sdk(monkeypatch, seen)
     tool.execute({"path": png_file}, workdir=os.getcwd())
-    assert seen["max_tokens"] == 20000
+    assert seen["max_completion_tokens"] == 20000
 
 
 def test_max_tokens_param_overrides_config(tool, png_file, monkeypatch):
@@ -125,7 +126,7 @@ def test_max_tokens_param_overrides_config(tool, png_file, monkeypatch):
     seen = {}
     _fake_openai_sdk(monkeypatch, seen)
     tool.execute({"path": png_file, "max_tokens": "512"}, workdir=os.getcwd())
-    assert seen["max_tokens"] == 512
+    assert seen["max_completion_tokens"] == 512
 
 
 def test_max_tokens_default_when_unset(tool, png_file, monkeypatch):
@@ -135,7 +136,7 @@ def test_max_tokens_default_when_unset(tool, png_file, monkeypatch):
     seen = {}
     _fake_openai_sdk(monkeypatch, seen)
     tool.execute({"path": png_file}, workdir=os.getcwd())
-    assert seen["max_tokens"] == 4096
+    assert seen["max_completion_tokens"] == 4096
 
 
 # ── api_key resolution ───────────────────────────────────────────────────

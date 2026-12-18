@@ -17,7 +17,7 @@ class ImageAnalysisTool:
     name = "image-analysis"
     do_not_truncate_observations = True
     parameters = {
-        "path": {"type": "string", "description": "Path to the image file (use /attach-bin first to make the model aware of it)", "required": True},
+        "path": {"type": "string", "description": "Path to the image file — any valid path works directly; /attach-bin is NOT required (it only adds the file to chat context)", "required": True},
         "prompt": {"type": "string", "description": "Question or instruction about the image (default: describe in detail)", "required": False},
         "model": {"type": "string", "description": "Override the configured model", "required": False},
         "timeout": {"type": "integer", "description": "Override the configured timeout in seconds (default 120)", "required": False},
@@ -31,9 +31,12 @@ class ImageAnalysisTool:
     )
     system_prompt = (
         "## image-analysis\n"
-        "Analyzes an image file using a vision-capable Ollama model.\n"
+        "Analyzes an image file using a vision-capable model. The tool reads the file\n"
+        "from disk itself — pass any valid image path directly; do NOT ask the user\n"
+        "to /attach-bin the file first (that only adds a reference to chat context,\n"
+        "it is not required for this tool).\n"
         "Parameters (JSON object):\n"
-        "- path (string, required): Path to the image file (use /attach-bin first to make the model aware of it)\n"
+        "- path (string, required): Path to the image file (relative to workdir or absolute)\n"
         "- prompt (string, optional, default \"Describe this image in detail.\"): Question or instruction about the image\n"
         "- model (string, optional): Override the configured model (default from .ollama_agent.json)\n"
         "- timeout (integer, optional): Override the configured timeout in seconds (default: 120)\n"
@@ -133,12 +136,28 @@ class ImageAnalysisTool:
                     ]
                 }]
 
-                response = client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    max_tokens=max_tokens,
-                    timeout=timeout
-                )
+                # max_completion_tokens is the modern param; older gateways
+                # only accept max_tokens. Try modern first, fall back on
+                # rejection (field case 2026-12-18, gpt-6.3-astra: rejects
+                # max_tokens with "Use 'max_completion_tokens' instead").
+                try:
+                    response = client.chat.completions.create(
+                        model=model,
+                        messages=messages,
+                        max_completion_tokens=max_tokens,
+                        timeout=timeout
+                    )
+                except Exception as e:
+                    err_str = str(e).lower()
+                    if "max_completion_tokens" in err_str or "max_tokens" in err_str:
+                        response = client.chat.completions.create(
+                            model=model,
+                            messages=messages,
+                            max_tokens=max_tokens,
+                            timeout=timeout
+                        )
+                    else:
+                        raise
                 choice = response.choices[0]
                 content = getattr(choice.message, "content", None)
                 if not content or not content.strip():

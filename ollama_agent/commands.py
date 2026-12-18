@@ -823,6 +823,12 @@ class CommandMixin:
             f"  Size: {size_str} ({size} bytes)\n"
             f"  Extension: {ext}"
         )
+        if mime.startswith("image/"):
+            ref += (
+                f"\n  This is an image the model CANNOT see directly — it is a file on disk. "
+                f"To analyze it, call the image-analysis tool with this path. "
+                f"Do NOT ask the user to re-attach it."
+            )
         self.pending_content.append(ref)
         agent_print(f"[Binary reference attached: {rel} ({mime}, {size_str})]\n")
 

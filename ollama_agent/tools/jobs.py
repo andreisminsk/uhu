@@ -111,7 +111,18 @@ def _tool_wrap_worker(job, tool_name, params, workdir):
     from . import get as _get
     tool = _get(tool_name)
     if tool is None:
-        raise RuntimeError(f"Unknown tool: {tool_name}")
+        # Fuzzy resolution (field case 2026-12-18, gpt-6.3-astra): the model
+        # wrote "image_analysis" (underscore) — the registry name is
+        # "image-analysis" (hyphen). Direct TOOL calls get hyphen/underscore
+        # normalization via resolve_tool_name; tool-wrap mode must too, or
+        # the job fails with "Unknown tool" after the 0.3s wait.
+        from ..safety import resolve_tool_name
+        from . import all_tools as _all_tools
+        all_names = [t.name for t in _all_tools()]
+        tool, corrected, err = resolve_tool_name(tool_name, all_names, _get, workdir)
+        if tool is None:
+            raise RuntimeError(f"Unknown tool: {tool_name}")
+        tool_name = corrected
     if job.cancel_event.is_set():
         return "[cancelled]"
     result = tool.execute(params, workdir=workdir)
@@ -149,7 +160,7 @@ Parameters (JSON object):
 
 Examples:
 - {"name": "encode video", "type": "custom", "command": "ffmpeg -i in.mp4 out.mp4"}
-- {"name": "analyze", "type": "model_analysis", "tool": "image_analysis", "params": {"path": "img.png"}}"""
+- {"name": "analyze", "type": "model_analysis", "tool": "image-analysis", "params": {"path": "img.png"}}"""
 
     def execute(self, params, workdir=None):
         mgr = get_active_manager()

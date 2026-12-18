@@ -823,6 +823,12 @@ class OpenAIBackend(LLMBackend):
         # Native tools solicitation (see OllamaNativeBackend) — /v1 uses the
         # same {"type": "function", "function": {...}} tools shape.
         self._tools_schemas = tools_schemas or None
+        # Sticky fallback flags: set when the server rejects the param in
+        # _call_create's chain — _build_create_kwargs then stops sending it
+        # instead of burning a 400+retry on every call. A fresh backend
+        # (/llm, /think-level rebuilds) resets them.
+        self._tools_dropped = False
+        self._reasoning_dropped = False
         self._last_usage = None
         self._quiet = quiet
         # Provider-specific request body params from JSON file (--openai-extra-body)
@@ -891,14 +897,36 @@ class OpenAIBackend(LLMBackend):
         return data
 
     def _sanitize_messages(self, messages: List[Dict]) -> List[Dict]:
-        """Convert messages to OpenAI format and sanitize."""
+        """Convert messages to OpenAI format and sanitize.
+
+        In-context images (AS-IS-HISTORY-ARCH + /embed-bin): uhu stores
+        images as a base64 list under msg["images"] (native Ollama shape).
+        The /v1 wire format needs multimodal content parts — convert here,
+        at the wire boundary, without mutating stored history. MIME is
+        unknown at this point (only base64 survives _build_message), so
+        image/jpeg is used for all images — the common case; servers
+        sniff the actual format from the data anyway.
+        """
         sanitized = []
         for m in messages:
             # OpenAI format is compatible, just ensure content is string
             content = m.get("content", "")
+            images = m.get("images")
             if isinstance(content, list):
                 # Already in multimodal format (vision)
                 sanitized.append(m)
+                continue
+            if images and isinstance(content, str):
+                # Convert to multimodal parts: text + image_url data URIs
+                parts = [{"type": "text", "text": content}]
+                for b64 in images:
+                    if isinstance(b64, str) and b64:
+                        parts.append({
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                        })
+                entry = {"role": m.get("role", "user"), "content": parts}
+                sanitized.append(entry)
                 continue
             entry = {
                 "role": m.get("role", "user"),
@@ -910,7 +938,8 @@ class OpenAIBackend(LLMBackend):
             ntc = m.get("native_tool_calls")
             if ntc:
                 entry["tool_calls"] = [
-                    {"function": {"name": tc.get("name", ""),
+                    {"type": "function",
+                     "function": {"name": tc.get("name", ""),
                                   "arguments": json.dumps(tc.get("params") or {},
                                                           ensure_ascii=False,
                                                           default=str)}}
@@ -1003,11 +1032,15 @@ class OpenAIBackend(LLMBackend):
                 kwargs.setdefault("extra_body", {})[_eb_key] = _eb_val
         # Thinking effort — Ollama's OpenAI-compatible endpoint maps
         # reasoning_effort (and reasoning.effort) to model thinking levels.
-        if self.think_level is not None:
+        # _reasoning_dropped: the server rejected it once — stop sending it.
+        if self.think_level is not None and not self._reasoning_dropped:
             level = self.think_level.lower()
             kwargs["reasoning_effort"] = "none" if level == "off" else level
-        # Native tools solicitation (NATIVE-TOOLS-SWITCH-ARCH)
-        if self._tools_schemas:
+        # Native tools solicitation (NATIVE-TOOLS-SWITCH-ARCH).
+        # _tools_dropped: the server rejected the tools param once (e.g.
+        # gpt-6.3-astra rejects function tools in /v1/chat/completions) —
+        # stop soliciting; text channel + merge catch remain.
+        if self._tools_schemas and not self._tools_dropped:
             kwargs["tools"] = self._tools_schemas
         # Some models (e.g. o1/o3 series) don't support temperature or max_tokens.
         # We try max_completion_tokens first (newer API), fall back to max_tokens,
@@ -1034,91 +1067,108 @@ class OpenAIBackend(LLMBackend):
         return min(max_val, self.ctx_size)
 
     def _call_create(self, messages: List[Dict], stream: bool):
-        """Call create with fallback for max_tokens parameter incompatibility."""
+        """Call create with an iterative fallback chain for param incompatibility.
+
+        Each rejection names an unsupported param; strip it and retry. A single
+        call can trip several handlers in sequence (field case 2026-12-18,
+        gpt-6.3-astra: rejects reasoning_effort 'none' AND function tools in
+        /v1/chat/completions — the old single-shot chain let the second error
+        escape as an uncaught 400). Handlers are kwargs-guarded, so each fires
+        at most once and the loop always makes progress.
+        """
         kwargs = self._build_create_kwargs(messages, stream)
-        try:
-            return self.client.chat.completions.create(**kwargs)
-        except Exception as e:
-            err_str = str(e).lower()
-            # Some models reject temperature (e.g. o1/o3 series) — retry without it
-            if self.temperature is not None and "temperature" in err_str:
-                logger.warning("OpenAI fallback: retrying without temperature (%s)", e)
-                kwargs.pop("temperature", None)
-                # Some models reject both temperature and top_p together
-                if self.top_p is not None and "top_p" in err_str:
-                    kwargs.pop("top_p", None)
+        for _attempt in range(12):
+            try:
                 return self.client.chat.completions.create(**kwargs)
-            # Some models reject top_p (e.g. o1/o3 series) — retry without it
-            if self.top_p is not None and "top_p" in err_str:
-                logger.warning("OpenAI fallback: retrying without top_p (%s)", e)
+            except Exception as e:
+                if self._fallback_strip(kwargs, str(e).lower(), e):
+                    continue
+                raise
+        # Unreachable in practice: handlers are kwargs-guarded, so the chain
+        # exhausts strippable params well before 12 attempts.
+        raise RuntimeError("OpenAI fallback chain exhausted")
+
+    def _fallback_strip(self, kwargs: Dict[str, Any], err_str: str, exc: Exception) -> bool:
+        """One fallback mutation for a rejected param; True = retry the call.
+
+        Guards are kwargs-presence checks — a handler whose param is already
+        stripped must not fire again (the same server error often names
+        several params), otherwise the loop would spin.
+        """
+        # Some models reject temperature (e.g. o1/o3 series) — retry without it
+        if "temperature" in kwargs and "temperature" in err_str:
+            logger.warning("OpenAI fallback: retrying without temperature (%s)", exc)
+            kwargs.pop("temperature", None)
+            # Some models reject both temperature and top_p together
+            if "top_p" in kwargs and "top_p" in err_str:
                 kwargs.pop("top_p", None)
-                return self.client.chat.completions.create(**kwargs)
-            # Extended sampling params — servers without llama.cpp-style
-            # samplers may reject them (extra_body or presence_penalty):
-            # progressively strip, newest feature first.
-            for _strip_key in ("top_k", "min_p", "repeat_penalty"):
-                if _strip_key in err_str:
-                    eb = kwargs.get("extra_body")
-                    if isinstance(eb, dict) and _strip_key in eb:
-                        eb.pop(_strip_key, None)
-                        if not eb:
-                            kwargs.pop("extra_body", None)
-                        logger.warning("OpenAI fallback: retrying without extra_body %s (%s)", _strip_key, e)
-                        return self.client.chat.completions.create(**kwargs)
-            for _fp_key in ("presence_penalty", "frequency_penalty"):
-                if _fp_key in err_str:
-                    kwargs.pop(_fp_key, None)
-                    logger.warning("OpenAI fallback: retrying without %s (%s)", _fp_key, e)
-                    return self.client.chat.completions.create(**kwargs)
-            # Some providers don't support reasoning_effort — retry without it
-            if "reasoning_effort" in err_str or "reasoning effort" in err_str:
-                logger.warning("OpenAI fallback: retrying without reasoning_effort (%s)", e)
-                kwargs.pop("reasoning_effort", None)
-                return self.client.chat.completions.create(**kwargs)
-            # Some providers reject stream_options — retry without it
-            if "stream_options" in err_str or "include_usage" in err_str:
-                logger.warning("OpenAI fallback: retrying without stream_options (%s)", e)
-                kwargs.pop("stream_options", None)
-                return self.client.chat.completions.create(**kwargs)
-            # Some providers/models reject the tools param — retry without it
-            # (solicitation drops; text channel + merge catch remain)
-            if "tools" in err_str:
-                logger.warning("OpenAI fallback: retrying without tools (%s)", e)
-                kwargs.pop("tools", None)
-                return self.client.chat.completions.create(**kwargs)
-            # Fall back to max_tokens if max_completion_tokens not supported
-            if "max_completion_tokens" in err_str or "unrecognized" in err_str:
-                logger.warning("OpenAI fallback: switching max_completion_tokens → max_tokens (%s)", e)
-                kwargs.pop("max_completion_tokens", None)
-                out_cap = self._resolved_out_cap()
-                if out_cap > 0:
-                    kwargs["max_tokens"] = out_cap
-                try:
-                    return self.client.chat.completions.create(**kwargs)
-                except Exception as e2:
-                    err_str2 = str(e2).lower()
-                    # Some models reject max_tokens too — retry without any max param
-                    if "max_tokens" in err_str2 or "unsupported" in err_str2:
-                        logger.warning("OpenAI fallback: removing ALL output caps (%s) — provider default applies", e2)
-                        kwargs.pop("max_tokens", None)
-                        return self.client.chat.completions.create(**kwargs)
-                    raise
-            # Some models reject max_completion_tokens with "unsupported" — try max_tokens
-            if "unsupported" in err_str and "max" in err_str:
-                logger.warning("OpenAI fallback: unsupported-max path, switching to max_tokens (%s)", e)
-                kwargs.pop("max_completion_tokens", None)
-                out_cap = self._resolved_out_cap()
-                if out_cap > 0:
-                    kwargs["max_tokens"] = out_cap
-                try:
-                    return self.client.chat.completions.create(**kwargs)
-                except Exception as e2:
-                    if "max_tokens" in str(e2).lower() or "unsupported" in str(e2).lower():
-                        logger.warning("OpenAI fallback: removing ALL output caps (%s) — provider default applies", e2)
-                        kwargs.pop("max_tokens", None)
-                        return self.client.chat.completions.create(**kwargs)
-                    raise
-            raise
+            return True
+        # Some models reject top_p (e.g. o1/o3 series) — retry without it
+        if "top_p" in kwargs and "top_p" in err_str:
+            logger.warning("OpenAI fallback: retrying without top_p (%s)", exc)
+            kwargs.pop("top_p", None)
+            return True
+        # Extended sampling params — servers without llama.cpp-style
+        # samplers may reject them (extra_body): progressively strip,
+        # newest feature first.
+        eb = kwargs.get("extra_body")
+        for _strip_key in ("top_k", "min_p", "repeat_penalty"):
+            if _strip_key in err_str and isinstance(eb, dict) and _strip_key in eb:
+                eb.pop(_strip_key, None)
+                if not eb:
+                    kwargs.pop("extra_body", None)
+                logger.warning("OpenAI fallback: retrying without extra_body %s (%s)", _strip_key, exc)
+                return True
+        for _fp_key in ("presence_penalty", "frequency_penalty"):
+            if _fp_key in err_str and _fp_key in kwargs:
+                kwargs.pop(_fp_key, None)
+                logger.warning("OpenAI fallback: retrying without %s (%s)", _fp_key, exc)
+                return True
+        # Some providers don't support reasoning_effort — retry without it.
+        # Sticky: stop sending it on subsequent calls too (a fresh backend
+        # via /llm or /think-level rebuild resets the flag).
+        if "reasoning_effort" in kwargs and ("reasoning_effort" in err_str or "reasoning effort" in err_str):
+            logger.warning("OpenAI fallback: retrying without reasoning_effort (%s)", exc)
+            kwargs.pop("reasoning_effort", None)
+            self._reasoning_dropped = True
+            return True
+        # Some providers reject stream_options — retry without it
+        if "stream_options" in kwargs and ("stream_options" in err_str or "include_usage" in err_str):
+            logger.warning("OpenAI fallback: retrying without stream_options (%s)", exc)
+            kwargs.pop("stream_options", None)
+            return True
+        # Some providers/models reject the tools param — retry without it
+        # (solicitation drops; text channel + merge catch remain). Sticky:
+        # stop soliciting on subsequent calls (e.g. gpt-6.3-astra rejects
+        # function tools in /v1/chat/completions entirely).
+        if "tools" in kwargs and "tools" in err_str:
+            logger.warning("OpenAI fallback: retrying without tools (%s)", exc)
+            kwargs.pop("tools", None)
+            self._tools_dropped = True
+            return True
+        # max_tokens rejected (natively or after a max_completion_tokens
+        # switch) — remove ALL output caps, provider default applies
+        if "max_tokens" in kwargs and "max_tokens" in err_str:
+            logger.warning("OpenAI fallback: removing ALL output caps (%s) — provider default applies", exc)
+            kwargs.pop("max_tokens", None)
+            return True
+        # Fall back to max_tokens if max_completion_tokens not supported
+        if "max_completion_tokens" in kwargs and ("max_completion_tokens" in err_str or "unrecognized" in err_str):
+            logger.warning("OpenAI fallback: switching max_completion_tokens → max_tokens (%s)", exc)
+            kwargs.pop("max_completion_tokens", None)
+            out_cap = self._resolved_out_cap()
+            if out_cap > 0:
+                kwargs["max_tokens"] = out_cap
+            return True
+        # Some models reject max_completion_tokens with "unsupported" — try max_tokens
+        if "max_completion_tokens" in kwargs and "unsupported" in err_str and "max" in err_str:
+            logger.warning("OpenAI fallback: unsupported-max path, switching to max_tokens (%s)", exc)
+            kwargs.pop("max_completion_tokens", None)
+            out_cap = self._resolved_out_cap()
+            if out_cap > 0:
+                kwargs["max_tokens"] = out_cap
+            return True
+        return False
     
     def _call_streaming(self, messages: List[Dict]) -> Tuple[str, Optional[int]]:
         """Stream response using OpenAI SDK."""

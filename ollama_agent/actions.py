@@ -300,6 +300,20 @@ class ActionMixin:
         if corrected_name != tool_name:
             agent_print(f"[Auto-corrected tool name: '{tool_name}' → '{corrected_name}']")
             tool_name = corrected_name
+        # job_submit tool-wrap mode: normalize the WRAPPED tool name too (field
+        # case 2026-12-18, gpt-6.3-astra: "image_analysis" → "image-analysis").
+        # Done here — BEFORE the safety gate — so _effective_shell_command's
+        # exact `params.get("tool") == "run_command"` check stays exact and
+        # the gate can't be bypassed via name variants.
+        if tool_name == "job_submit" and isinstance(params.get("params"), dict) and params.get("tool"):
+            wrapped = params["tool"]
+            if wrapped != "run_command" and get_tool(wrapped) is None:
+                all_names = [t.name for t in all_tools()]
+                w_tool, w_corrected, _w_err = resolve_tool_name(wrapped, all_names, get_tool, self.workdir)
+                if w_tool is not None and w_corrected != wrapped:
+                    params = dict(params)
+                    params["tool"] = w_corrected
+                    agent_print(f"[Auto-corrected wrapped tool name: '{wrapped}' → '{w_corrected}']")
         params_preview = json.dumps(params, ensure_ascii=False)
         if len(params_preview) > 60:
             params_preview = params_preview[:57] + "..."
