@@ -652,11 +652,20 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             return
         if not hasattr(backend, "_call_create"):
             return
+        # Local models can take a while to load — announce the probe so the
+        # startup doesn't look hung (field case 2026-12-19: local llama.cpp
+        # server, user saw a frozen console before the first prompt).
+        if not self.quiet:
+            agent_print("[Probing native tools support — one tiny model call, please wait...]")
         try:
             backend._call_create(
                 [{"role": "user", "content": "Reply with exactly: OK"}], stream=False)
         except Exception:
+            if not self.quiet:
+                agent_print("[Probe failed — post-call backstop remains active]")
             return  # probe failed — post-call backstop remains
+        if not self.quiet:
+            agent_print("[Probe complete]")
         if getattr(backend, "_tools_dropped", False) and not getattr(self, "_tools_drop_notified", False):
             self._apply_tools_drop_degrade(reinject=False)
 
