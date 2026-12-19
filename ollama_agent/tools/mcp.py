@@ -802,20 +802,54 @@ class StdioTransport:
 
 # ── MCP Manager ─────────────────────────────────────────────────────────
 
+def parse_mcp_filter(value):
+    """Normalize the --mcp CLI value into a server-name list or None.
+
+    True/False/None → None (no filter — connect all configured servers).
+    "a,b" / "a"   → ["a", "b"] / ["a"] (comma-separated string from argparse
+                     nargs="?"; whitespace around names is stripped).
+    list/tuple    → list of names (programmatic callers).
+    """
+    if isinstance(value, str):
+        names = [n.strip() for n in value.split(",") if n.strip()]
+        return names or None
+    if isinstance(value, (list, tuple)):
+        names = [str(n).strip() for n in value if str(n).strip()]
+        return names or None
+    return None
+
+
 class MCPManager:
     """Manages connections to MCP servers and registers their tools."""
 
-    def __init__(self, workdir=None, quiet=False):
+    def __init__(self, workdir=None, quiet=False, server_filter=None):
         self.workdir = workdir
         self.quiet = quiet
+        self.server_filter = list(server_filter) if server_filter else None
         self.transports = []
         self.tools = []
 
     def load_and_connect(self):
-        """Load MCP server configs and connect to each one in parallel."""
+        """Load MCP server configs and connect to each one in parallel.
+
+        server_filter (from --mcp a,b): when set, only the named servers are
+        connected; names absent from mcpServers warn and are skipped (not a
+        hard error — matches per-server connection failure handling).
+        """
         from ._config import load_config
         config = load_config(self.workdir)
         mcp_servers = config.get("mcpServers", {})
+
+        if self.server_filter is not None:
+            unknown = [n for n in self.server_filter if n not in mcp_servers]
+            for n in unknown:
+                if not self.quiet:
+                    agent_print(f"[MCP] Warning: unknown server '{n}' in --mcp filter "
+                                f"(configured: {', '.join(mcp_servers) or 'none'})")
+            wanted = {n for n in self.server_filter if n in mcp_servers}
+            mcp_servers = {n: c for n, c in mcp_servers.items() if n in wanted}
+            if not mcp_servers:
+                return []
 
         if not mcp_servers:
             return []

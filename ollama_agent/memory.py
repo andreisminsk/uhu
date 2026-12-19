@@ -1,10 +1,18 @@
-"""Permanent memory system — PROJ-MEMORY.md and AGENT-MEMORY.md."""
+"""Permanent memory system — PROJ-MEMORY.md and AGENT-MEMORY.md.
+
+Also loads AGENTS.md (the cross-tool agent instructions convention) from the
+workdir as an additional project-scope instruction source — same section
+parser and prompt-injection shape as PROJ-MEMORY.md, but read-only (no
+/memorize writes, no /compact memory rewriting) since the file is owned by
+the project/user, not by uhu.
+"""
 
 import os
 import re
 
 PROJ_MEMORY_FILENAME = "PROJ-MEMORY.md"
 AGENT_MEMORY_FILENAME = "AGENT-MEMORY.md"
+AGENTS_MD_FILENAME = "AGENTS.md"
 
 MEMORY_SECTIONS = ["Instructions", "Preferences", "Conventions", "Facts", "Notes"]
 
@@ -234,6 +242,18 @@ def _entry_key(entry):
     return entry.lower()
 
 
+def load_agents_md(workdir):
+    """Load AGENTS.md from the workdir. Returns raw file content, or None if absent."""
+    path = os.path.join(workdir, AGENTS_MD_FILENAME)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
 def build_memory_prompt(workdir):
     """Build the memory injection string for the system prompt.
     Returns (prompt_text, warnings)."""
@@ -251,6 +271,20 @@ def build_memory_prompt(workdir):
             warnings.append(f"{label} is at capacity ({lines_count} lines). Use /compact memory to free space.")
         content = format_memory(sections)
         parts.append(f"[{label} — {scope}-scope, overrides agent memory on conflicts]\n{content}")
+
+    # AGENTS.md — cross-tool agent instructions convention, project-scope.
+    # Injected verbatim (not section-parsed): the file is free-form markdown
+    # owned by the project, and its own headings carry the structure. Same
+    # priority as Project Memory (project-scope overrides agent memory).
+    agents_md = load_agents_md(workdir)
+    if agents_md:
+        line_count = agents_md.count("\n") + 1
+        cfg = get_memory_config(workdir)
+        if line_count >= cfg["max_lines"]:
+            warnings.append(f"AGENTS.md is at capacity ({line_count} lines). Consider trimming it.")
+        elif line_count >= cfg["warn_threshold"]:
+            warnings.append(f"AGENTS.md is getting large ({line_count} lines). Consider trimming it.")
+        parts.append(f"[AGENTS.md — project-scope agent instructions]\n{agents_md.strip()}")
 
     # Check conflicts
     conflicts = check_conflicts(workdir)

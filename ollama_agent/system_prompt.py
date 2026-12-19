@@ -37,7 +37,7 @@ def build_system_prompt(workdir, agent=True, tools=False, skills=False,
     5. Tools system prompt (if tools enabled; compact native note when native_tools)
     6. Skills system prompt (if skills enabled)
     7. User name from config (if set)
-    8. Permanent memory (project + agent)
+    8. Permanent memory (project + agent) + AGENTS.md (project-scope instructions)
 
     Returns the assembled system prompt string, or empty string if
     agent/tools/skills are all disabled and no memory/user_name exists.

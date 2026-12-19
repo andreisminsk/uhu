@@ -559,7 +559,7 @@ uhu --no-autosave --no-cache
 | `--skills-dir`    | `./.skills`                | Custom skill definitions directory                                       |
 | `--no-autosave`   | off                        | Disable automatic session saving                                         |
 | `--no-thinking`   | off (thinking on)          | Disable thinking mode for reasoning models                               |
-| `--mcp`           | off                        | Enable MCP server tools (configured in `.ollama_agent.json`)             |
+| `--mcp`           | off                        | Enable MCP server tools (configured in `.ollama_agent.json`). Bare `--mcp` connects all servers; `--mcp name1,name2` connects only the named ones (unknown names warn and are skipped) |
 | `--no-cache`      | off                        | Disable file caching to `.uhu/.cache/` directory                         |
 | `--no-logo`       | off (logo on)              | Do not print the ASCII logo at startup (also auto-skipped in terminals narrower than 47 columns) |
 | `--no-sound`      | off (sound on)             | Disable event sounds — "done" when user feedback is needed, "question" on confirmation prompts. macOS: `afplay`; Windows: `winsound` system scheme; Linux: `paplay`/`pw-play` + freedesktop theme; fallback: terminal bell. Toggled mid-session with `/sound` |
@@ -714,6 +714,7 @@ The agent supports two persistent memory files that are loaded into the system p
 | ----------------- | ---------------------------- | ------------------------- |
 | `PROJ-MEMORY.md`  | Working directory            | Project-specific          |
 | `AGENT-MEMORY.md` | Next to `.ollama_agent.json` | Agent-wide (all projects) |
+| `AGENTS.md`       | Working directory            | Project-specific (read-only) |
 
 Entries are auto-classified into five sections (priority order):
 
@@ -722,6 +723,8 @@ Entries are auto-classified into five sections (priority order):
 3. **Conventions** — Project standards, naming, patterns
 4. **Facts** — Important truths to remember
 5. **Notes** — Miscellaneous
+
+`AGENTS.md` is the cross-tool agent instructions convention (shared with other coding agents). uhu loads it like `PROJ-MEMORY.md` — project-scope, injected verbatim (its own headings carry the structure), same priority as Project Memory. It is read-only: `/memorize` and `/compact memory` never modify it.
 
 Project memory overrides agent memory on conflicts. Size warnings appear at 40 lines; capacity limit at 50 (configurable in `.ollama_agent.json`):
 
@@ -879,10 +882,14 @@ Config options per server:
 
 When `--mcp` is enabled, uhu connects to all configured servers in parallel at startup, discovers available tools, and registers them with prefixed names (e.g. `mcp_imagineer_generate_image`). The model can then invoke MCP tools using the standard `**TOOL:**` block format. Binary content (images) from MCP responses is automatically saved to the working directory.
 
+To connect only specific servers, pass their names (comma-separated) — useful to skip slow or irrelevant servers when `mcpServers` holds many. Unknown names warn and are skipped, never a hard error:
+
 ```bash
 uhu --mcp
 uhu --mcp "Generate an image of a cat"
 uhu --mcp --skills "Search HuggingFace for sentiment analysis models"
+uhu --mcp github,playwright          # only these two servers
+uhu --mcp=github                    # single-server form
 ```
 
 ### HuggingFace MCP example
@@ -967,7 +974,7 @@ Tests are in `tests/` and run with `python -m pytest tests/ -v` (console-depende
 
 ### CODERGUIDE.md
 
-Place a `CODERGUIDE.md` file in your project directory for your own reference. It is **not** automatically loaded into the agent's context — use `PROJ-MEMORY.md` (via `/memorize project`) for instructions the agent must follow.
+Place a `CODERGUIDE.md` file in your project directory for your own reference. It is **not** automatically loaded into the agent's context — use `AGENTS.md` (auto-loaded, read-only) or `PROJ-MEMORY.md` (via `/memorize project`) for instructions the agent must follow.
 
 ### .uhu/coderconfig.json
 

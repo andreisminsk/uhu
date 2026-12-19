@@ -89,8 +89,11 @@ def main():
                         help="Thinking effort for reasoning models: off, low, medium, high, max (default: model default). Ollama native API sends top-level 'think'; OpenAI-compatible API sends reasoning_effort. Change mid-session with /think")
     parser.add_argument("--no-cache", action="store_true",
                         help="Disable file caching to .uhu/.cache/ directory")
-    parser.add_argument("--mcp", action="store_true",
-                        help="Enable MCP server tools (configured in .ollama_agent.json)")
+    parser.add_argument("--mcp", nargs="?", const=True, default=False,
+                        help="Enable MCP server tools (configured in .ollama_agent.json). "
+                             "Bare --mcp connects all configured servers; "
+                             "--mcp name1,name2 connects only the named servers "
+                             "(unknown names warn and are skipped)")
     parser.add_argument("--tpm", type=int, default=None,
                         help="Tokens-per-minute limit for OpenAI-compatible backends (enables proactive TPM tracking and aggressive 429 retry)")
     parser.add_argument("--max-context", type=int, default=None,

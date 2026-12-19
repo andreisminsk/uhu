@@ -176,7 +176,11 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         # session". ApprovalGate must exist first — always_runs delegation.
         if self.mcp:
             from .tools.mcp import MCPManager
-            self._mcp_manager = MCPManager(workdir=self.workdir, quiet=self.quiet)
+            # --mcp may be True (all servers) or a server-name list/string
+            # (--mcp a,b — only those; unknown names warn and are skipped).
+            from .tools.mcp import parse_mcp_filter
+            self._mcp_manager = MCPManager(workdir=self.workdir, quiet=self.quiet,
+                                            server_filter=parse_mcp_filter(self.mcp))
             mcp_tools = self._mcp_manager.load_and_connect()
             if mcp_tools:
                 from .tools import register
