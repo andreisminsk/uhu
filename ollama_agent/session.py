@@ -11,7 +11,7 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-from .constants import AGENT_SYSTEM_PROMPT, AGENT_TOOLS_RULES, AGENT_CALL_RULE, get_platform_shell_guidance, get_platform_info, ANSI_LIGHT_GRAY, ANSI_AGENT, ANSI_RESET, MAX_IDENTICAL_ACTION_REPEATS, LOOP_NUDGE_THRESHOLD, RUN_COMMAND_CATEGORIES, MAX_CONSECUTIVE_EMPTY_RUN, MAX_FEEDBACK_ROUNDS, CROSS_SEND_LOOP_WARN_THRESHOLD, BIN_IMAGE_EXTENSIONS
+from .constants import AGENT_SYSTEM_PROMPT, AGENT_TOOLS_RULES, AGENT_CALL_RULE, get_platform_shell_guidance, get_platform_info, ANSI_LIGHT_GRAY, ANSI_AGENT, ANSI_RESET, MAX_IDENTICAL_ACTION_REPEATS, LOOP_NUDGE_THRESHOLD, RUN_COMMAND_CATEGORIES, MAX_CONSECUTIVE_EMPTY_RUN, MAX_FEEDBACK_ROUNDS, CROSS_SEND_LOOP_WARN_THRESHOLD, BIN_IMAGE_EXTENSIONS, IMAGE_MIME_TYPES
 
 # Cross-send loop radar (field, 2026-11-08, beam:cloud): identical "You: ?"
 # re-prompts re-executed the same read-only action forever — a per-send
@@ -790,6 +790,27 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         text = "\n\n".join(results)
         self.history.append({"role": "user", "content": text})
         self._log("system", "[/vision-native fallback observation appended]")
+
+    def _on_image_paste(self, path):
+        """Alt+V clipboard image in native multimodal mode (Step 7).
+
+        Queue the saved screenshot as a real embed — the same pending_embeds
+        entry /embed-bin builds — so the vision-capable main model sees the
+        pixels directly instead of a text-only path reference. Returns True
+        when it took the paste; False (non-native mode, unreadable file) keeps
+        the legacy `[Pasted image: <path>]` reference behavior.
+        """
+        if not getattr(self, "vision_native", False):
+            return False
+        from .tools.embed_utils import read_for_embed
+        b64, size, mime, err = read_for_embed(path, self.workdir)
+        if err or not b64 or mime not in IMAGE_MIME_TYPES:
+            return False
+        self.pending_embeds.append({"filename": os.path.basename(path), "mime": mime,
+                                    "size": size, "base64": b64, "path": path})
+        agent_print(f"[Pasted image embedded: {os.path.basename(path)} ({mime}) — type your "
+                    f"question or press Enter to send as-is]\n")
+        return True
 
     def _drain_embeds(self):
         """Drain pending_embeds → (images, mimes); factored for the Step 3
@@ -1695,7 +1716,8 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         try:
             while True:
                 try:
-                    _input_result = read_full_input("You: ", multiline=True, color=ANSI_LIGHT_GRAY)
+                    _input_result = read_full_input("You: ", multiline=True, color=ANSI_LIGHT_GRAY,
+                                                    on_image_paste=self._on_image_paste)
                     user_input = _input_result.strip()
                     _was_paste = getattr(_input_result, 'was_paste', False)
 

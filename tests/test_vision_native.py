@@ -968,3 +968,123 @@ class TestAttachBinText:
         ref = s.pending_content[-1]
         assert "embed-bin" in ref
         assert "CANNOT see directly" not in ref
+
+
+# ── Step 7: Alt+V paste routing + downscaling ──────────────────────────
+
+
+def _real_png(tmp_path, name="shot.png", w=8, h=4):
+    """A real decodable PNG (needs Pillow — the downscale tests require it)."""
+    pytest.importorskip("PIL")
+    from PIL import Image
+    p = tmp_path / name
+    Image.new("RGB", (w, h), (200, 30, 30)).save(str(p), format="PNG")
+    return str(p)
+
+
+class TestClipboardPasteNative:
+    """Alt+V in native mode queues a real embed; off keeps the text reference."""
+
+    def test_off_returns_false_keeps_reference_path(self, make_session, tmp_path):
+        s = make_session(vision_native=False)
+        png = _real_png(tmp_path)
+        assert s._on_image_paste(png) is False
+        assert s.pending_embeds == []
+
+    def test_on_queues_embed(self, make_session, out, tmp_path):
+        s = make_session(vision_native=True)
+        png = _real_png(tmp_path)
+        assert s._on_image_paste(png) is True
+        assert len(s.pending_embeds) == 1
+        e = s.pending_embeds[0]
+        assert e["filename"] == "shot.png"
+        assert e["mime"] == "image/png"
+        assert e["base64"]
+        assert e["path"] == png
+        assert any("Pasted image embedded" in line for line in out)
+
+    def test_on_unreadable_falls_back(self, make_session, tmp_path):
+        s = make_session(vision_native=True)
+        assert s._on_image_paste(str(tmp_path / "missing.png")) is False
+        assert s.pending_embeds == []
+
+
+class TestDownscale:
+    """vision_native.max_side: off by default, aspect preserved, PNG/JPEG only."""
+
+    @pytest.fixture
+    def tool(self):
+        from ollama_agent.tools.embed_bin import EmbedBinTool
+        return EmbedBinTool()
+
+    def _config(self, monkeypatch, tmp_path, max_side):
+        monkeypatch.setattr(cfgmod, "load_config", lambda wd=None: {"vision_native": {"max_side": max_side}})
+
+    def test_default_off_keeps_original_bytes(self, tool, monkeypatch, tmp_path):
+        monkeypatch.setattr(cfgmod, "load_config", lambda wd=None: {})
+        png = _real_png(tmp_path, w=400, h=200)
+        pending = []
+        tool.execute({"path": png}, workdir=str(tmp_path),
+                     context={"backend_kind": "openai", "pending_embeds": pending})
+        import base64
+        assert base64.b64decode(pending[0]["base64"]) == open(png, "rb").read()
+
+    def test_downscales_and_preserves_aspect(self, tool, monkeypatch, tmp_path):
+        from PIL import Image
+        import base64, io
+        self._config(monkeypatch, tmp_path, 100)
+        png = _real_png(tmp_path, w=400, h=200)
+        pending = []
+        tool.execute({"path": png}, workdir=str(tmp_path),
+                     context={"backend_kind": "openai", "pending_embeds": pending})
+        raw = base64.b64decode(pending[0]["base64"])
+        im = Image.open(io.BytesIO(raw))
+        assert max(im.size) == 100
+        w, h = im.size
+        assert abs(w / h - 2.0) < 0.05  # 2:1 aspect preserved
+        assert pending[0]["mime"] == "image/png"
+        assert pending[0]["size"] == len(raw)  # size reflects embedded bytes
+
+    def test_small_image_untouched(self, tool, monkeypatch, tmp_path):
+        import base64
+        self._config(monkeypatch, tmp_path, 100)
+        png = _real_png(tmp_path, w=40, h=20)
+        pending = []
+        tool.execute({"path": png}, workdir=str(tmp_path),
+                     context={"backend_kind": "openai", "pending_embeds": pending})
+        assert base64.b64decode(pending[0]["base64"]) == open(png, "rb").read()
+
+    def test_non_png_jpeg_passthrough(self, tool, monkeypatch, tmp_path):
+        from ollama_agent.tools.embed_utils import downscale_image
+        raw = b"GIF89a-fake"
+        assert downscale_image(raw, "image/gif", 100) == (raw, "image/gif")
+
+    def test_no_pillow_passthrough(self, monkeypatch):
+        from ollama_agent.tools import embed_utils as eu
+        import sys
+        monkeypatch.setitem(sys.modules, "PIL", _NoModule("PIL"))
+        assert eu.downscale_image(b"\x89PNG", "image/png", 100) == (b"\x89PNG", "image/png")
+
+    def test_corrupt_image_embeds_original(self, monkeypatch):
+        from ollama_agent.tools.embed_utils import downscale_image
+        raw = b"\x89PNG not really"
+        assert downscale_image(raw, "image/png", 100) == (raw, "image/png")
+
+    def test_embed_bin_command_downscales_too(self, monkeypatch, tmp_path):
+        from PIL import Image
+        import base64, io
+        from tests.test_embed_bin_command import _Recorder
+        import ollama_agent.commands as cmd_mod
+        self._config(monkeypatch, tmp_path, 50)
+        r = _Recorder(str(tmp_path))
+        monkeypatch.setattr(cmd_mod, "agent_print", lambda *a, **k: None)
+        png = _real_png(tmp_path, w=300, h=100)
+        r.do_embed_bin(png)
+        assert len(r.pending_embeds) == 1
+        im = Image.open(io.BytesIO(base64.b64decode(r.pending_embeds[0]["base64"])))
+        assert max(im.size) == 50
+
+    def test_garbage_config_means_off(self, monkeypatch):
+        from ollama_agent.tools.embed_utils import _max_side
+        monkeypatch.setattr(cfgmod, "load_config", lambda wd=None: {"vision_native": "garbage"})
+        assert _max_side() == 0

@@ -1,6 +1,6 @@
 # `--vision-native` — Native Multimodal Mode (design phase)
 
-Status: design (2026-12-20)
+Status: implemented (2026-12-20) — Steps 0–7 of the plan below are done; deviations are recorded under [Field notes](#field-notes).
 Scope: `ollama_agent/cli.py`, `ollama_agent/commands.py`, `ollama_agent/session.py`, `ollama_agent/backends.py`, `ollama_agent/tools/` (new `embed_bin.py`), `ollama_agent/system_prompt.py`, `ollama_agent/persistence.py`
 Related: `dev-docs/NATIVE-TOOLS-SWITCH-ARCH.md` (capability switch + degrade pattern), `dev-docs/AS-IS-HISTORY-ARCH.md` (in-context images, `msg["images"]` + `image_mimes`), `dev-docs/MAX-OUTPUT-TOKENS-FLAG.md` (flag doc format)
 
@@ -114,6 +114,16 @@ If native tool calls are rejected by the server and the session degrades to the 
 6. **Downscaling (opt-in).**
 
 Each phase lands with tests in `tests/test_vision_native.py` (wire shapes per backend, synthetic-message placement relative to tool results, save/restore placeholder, token estimate feeding the context-pressure check, fallback ladder, prompt section presence/absence per mode, `/vision-native status` output per backend).
+
+## Field notes
+
+Deviations from this design found while implementing (2026-12-20). The plan text below is kept as written.
+
+- **Status line (owner decision).** The per-context `[vision: native|tool]` line was removed. The mode shows once at startup — appended to the `Connected | ...` banner after `Autosave: True` as `| Vision: native|tool` — and every `/vision-native` state change is written to the conversation log (`[/vision-native: on|off — <state>]`).
+- **`bin_paths` recorded at embed time.** Every `pending_embeds` entry (and the synthetic message) carries the original disk path, so the Step 4 hard-reject fallback can route images through `image-analysis` without re-reading the user's message.
+- **PDF text extraction: markitdown failure falls through to pypdf.** A markitdown *convert error* (not just a missing module) must not mask the pypdf path — the extractor chain is markitdown → pypdf → clear error naming `pip install pypdf`.
+- **Test hazards fixed (machine safety).** (1) Never stub `builtins.__import__` — a replacement lambda that referenced the old binding recursed to StackOverflow (0xC00000FD) and drove memory to 100%; use `sys.modules` stubs only. (2) Python 3.15 no longer raises `ImportError` for `sys.modules[name] = None` — use a `_NoModule` stub that raises on `getattr`. (3) Real `JobManager` instances leaked `_watch` threads — the test fixture replaces the class and hard-stubs `backend.call`. (4) Session-interop-heavy test classes (`TestSyntheticMessage`, `TestSaveStripping`, `TestSendHardReject`) are quarantined behind `UHU_VISION_HEAVY=1` pending a recursion audit of the `_send`/`_feedback_loop`/`do_compact` interplay.
+- **Step 7 shape.** Downscaling lives in a shared `tools/embed_utils.py` (`read_for_embed`, `downscale_image`) used by both `do_embed_bin` and the `embed-bin` tool, so the two paths cannot drift. Alt+V routing threads an opt-in `on_image_paste` callback through `read_full_input` (default `None` — no change for other callers); the session's `_on_image_paste` queues the paste as a real embed only in native mode. `read_for_embed` checks `isfile` before `getsize` (a missing file previously raised instead of returning an error).
 
 ## Implementation plan
 

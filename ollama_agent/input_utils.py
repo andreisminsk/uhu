@@ -259,7 +259,8 @@ def _safe_submit(event):
         raise
 
 
-def _try_prompt_toolkit_input(prompt_text, multiline_mode="shift_enter", color=None):
+def _try_prompt_toolkit_input(prompt_text, multiline_mode="shift_enter", color=None,
+                               on_image_paste=None):
     """Try reading input with prompt_toolkit.
 
     Args:
@@ -328,6 +329,19 @@ def _try_prompt_toolkit_input(prompt_text, multiline_mode="shift_enter", color=N
                 saved = _term.clipboard_save_image(dest)
                 if not saved:
                     return False
+                # Native multimodal mode (Step 7): hand the saved file to the
+                # session, which queues it as a real embed (same path as
+                # /embed-bin) instead of a text-only reference. The callback
+                # returns True when it took the paste; the prompt stays empty
+                # so the user can type a question (or press Enter to send
+                # as-is, like /embed-bin).
+                if on_image_paste is not None:
+                    try:
+                        if on_image_paste(saved):
+                            buf.text = ""
+                            return True
+                    except Exception:
+                        pass  # fall through to the text reference
                 # Inject reference text and submit
                 ref = f"[Pasted image: {saved}]"
                 buf.text = ref
@@ -588,10 +602,11 @@ class PromptToolkitInput(InputStrategy):
     is not installed or the input is not a tty.
     """
 
-    def read(self, prompt, multiline, color):
+    def read(self, prompt, multiline, color, on_image_paste=None):
         if not (multiline or terminal.is_windows):
             return None
-        result = _try_prompt_toolkit_input(prompt, color=color)
+        result = _try_prompt_toolkit_input(prompt, color=color,
+                                           on_image_paste=on_image_paste)
         if result is None:
             return None
         return InputResult(
@@ -830,7 +845,7 @@ _strategies = [
 ]
 
 
-def read_full_input(prompt="", multiline=False, color=None):
+def read_full_input(prompt="", multiline=False, color=None, on_image_paste=None):
     """Read user input with paste detection and multiline continuation support.
 
     Args:
@@ -846,7 +861,10 @@ def read_full_input(prompt="", multiline=False, color=None):
     _reconfigure_stdout()
     _enable_ansi_windows()
     for strategy in _strategies:
-        result = strategy.read(prompt, multiline, color)
+        if isinstance(strategy, PromptToolkitInput):
+            result = strategy.read(prompt, multiline, color, on_image_paste=on_image_paste)
+        else:
+            result = strategy.read(prompt, multiline, color)
         if result is not None:
             return result
     return InputResult("", was_paste=False)

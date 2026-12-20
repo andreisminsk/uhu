@@ -1,6 +1,6 @@
 # CURRENT TASK — Implement `--vision-native` (native multimodal mode)
 
-Read `dev-docs/VISION-NATIVE.md` first — it holds the design, the capability matrix, the settled decisions, and the step-by-step **Implementation plan**. This file is the hand-off: what to do, in what order, and the rules to follow while doing it.
+Read `dev-docs/VISION-NATIVE.md` first — it holds the design, the capability matrix, the settled decisions, the step-by-step **Implementation plan**, and **Field notes** (deviations found while implementing). This file is the hand-off: what to do, in what order, and the rules to follow while doing it.
 
 ## Goal
 
@@ -8,7 +8,7 @@ Let a vision-capable main model use its own multimodal input by default instead 
 
 ## Progress (2026-12-20, branch `vision-native`)
 
-Steps 0–6 of the plan are **implemented and committed** (commits `25dc64e`, `d1be49d`, `7ccc402`, `635a337` + the status-line change). Suite: 371 passed, 13 skipped (quarantined — see below). CHANGELOG entries live under `## Unreleased`.
+Steps 0–6 of the plan are **implemented and committed** (commits `25dc64e`, `d1be49d`, `7ccc402`, `635a337` + the status-line change). **Step 7 (Alt+V paste routing + downscaling) is implemented, tested, and documented but NOT yet committed** — uncommitted: `ollama_agent/tools/embed_utils.py` (new), `tools/embed_bin.py`, `commands.py`, `input_utils.py`, `session.py`, `tests/test_vision_native.py`, `CHANGELOG.md`, `README.md`, `dev-docs/VISION-NATIVE.md`, this file. Suite: **381 passed, 13 skipped** (quarantined — see below). CHANGELOG entries live under `## Unreleased`.
 
 Owner adjustments made during the work (2026-12-20):
 - The per-ctx `[AGENT] [vision: tool]` status line was **removed**. The vision mode now shows once at startup, appended to the `Connected | ...` line after `Autosave: True` as `| Vision: native|tool`, and every `/vision-native` state change is written to the conversation log (`[/vision-native: on|off — <state>]`).
@@ -16,19 +16,15 @@ Owner adjustments made during the work (2026-12-20):
 
 ## Remaining work
 
-1. **Step 7 — Alt+V paste + downscaling (polish).** `input_utils.py` `_handle_clipboard_paste`: in native mode route the pasted image into `session.pending_embeds` (same as `/embed-bin`) instead of the text-only `[Pasted image: <path>]` reference; non-native mode unchanged. Downscaling: when `vision_native.max_side > 0` and Pillow is importable, resize before base64 in both `do_embed_bin` and `embed_bin.py` (preserve aspect, PNG/JPEG only); off by default. Tests in `tests/test_vision_native.py`.
+1. **Commit Step 7** (one commit; CHANGELOG entry already written under `## Unreleased` — no version bump).
 
 2. **Heavy-test audit (machine-safety).** 13 tests are quarantined behind `UHU_VISION_HEAVY=1` (classes `TestSyntheticMessage`, `TestSaveStripping`, `TestSendHardReject` in `tests/test_vision_native.py`). Earlier runs with session-interop tests stalled the machine (memory → 100% in seconds; one run exited with StackOverflow `0xC00000FD`). Two causes were already fixed and committed: a `builtins.__import__` stub that recursed infinitely, and real `JobManager` instances leaking `_watch` threads (fixture now stubs both, and hard-stubs `backend.call`). The remaining recursion source in the `_send`/`_feedback_loop`/`do_compact` interplay is **not yet identified** — audit by code review first; then run the quarantined classes ONE AT A TIME via `job_submit` with a hard timeout (never in-process, never the whole file at once). Do not run the quarantined tests on a machine with other work in flight.
 
-3. **Docs.**
-   - README: `--vision-native` row in Command-line Options + a short "Native multimodal mode" section (what it does, the capability matrix, the fallback ladder, no eviction and why, `vision_native` config keys).
-   - `dev-docs/VISION-NATIVE.md`: Status → `implemented (2026-12-20)`; add a "Field notes" heading recording the deviations: the status-line decision above; the markitdown-failure-falls-through-to-pypdf fix; the test-hazard fixes (import-stub recursion, JobManager thread leak, heavy-test quarantine, Python 3.15 `sys.modules[name] = None` no longer raising ImportError — use a `_NoModule` stub raising on getattr); `bin_paths` recorded at embed time for the Step 4 fallback.
-   - CHANGELOG: one `## Unreleased` entry for Step 7 and one for the status-line change (the per-ctx line removal + startup `Vision:` field + `/vision-native` logging) when committed.
-
-4. **Open items to confirm with the user (do not decide alone).**
+3. **Open items to confirm with the user (do not decide alone).**
    - Whether `embed-bin` should also be listed in text-protocol mode (`--tools-mode text`) or only when native tool calls are active. Current state: schema-gated on `vision_native` AND native solicitation (text mode has no native schemas, so the tool is unreachable there; the prompt section still references it — decide whether to adjust the text-mode prompt wording).
    - Default `vision_native.token_estimate` (plan says 1000 per binary) — confirm against the models actually used.
    - Whether the hard-reject fallback should also fire on non-400 errors that mention images (current: 400 only, matching the existing handler).
+   - A sensible non-zero default for `vision_native.max_side` (currently 0 = off; e.g. 1568 px fits most vision encoders) — owner's call.
 
 ## Rules for this task (unchanged)
 
@@ -40,12 +36,12 @@ Owner adjustments made during the work (2026-12-20):
 - **Tool signature compatibility.** `(params, workdir)` unchanged; the `context` kwarg is opt-in via `wants_context`.
 - **Tests with every step**, in `tests/test_vision_native.py`. Follow the existing style: stub config via `monkeypatch.setattr(ollama_agent.tools._config, "load_config", ...)`, stub the OpenAI SDK via `sys.modules`, no network, no local models. **Never stub `builtins.__import__`.** Run the suite via `job_submit` with a hard timeout.
 - **Changelog discipline** (project rule in `PROJ-MEMORY.md`): commits that don't bump `uhu-ver.txt` accumulate under `## Unreleased` in `CHANGELOG.md`.
-- **Windows environment.** Python scripts that print non-ASCII need `sys.stdout.reconfigure(encoding='utf-8')` or `PYTHONUTF8=1`.
+- **Windows environment.** Python scripts that print non-ASCII need `sys.stdout.reconfigure(encoding='utf-8')` or `PYTHONUTF8=1`. Shell is cmd — no `tail`/`grep` in job commands.
 - **Model compatibility tests** (if any are run): append results to `MODELS-TEST.md`, never overwrite — see `AGENT-MEMORY.md`.
 
 ## Definition of done
 
 - Steps 0–7 implemented; `tests/test_vision_native.py` covers every bullet in the plan; full suite green (quarantined tests either audited-safe or explicitly accepted as skipped with the reason recorded here).
-- README: `--vision-native` row + "Native multimodal mode" section.
-- `dev-docs/VISION-NATIVE.md` Status flipped to `implemented (<date>)`; deviations recorded under "Field notes".
-- CHANGELOG entries for every step.
+- README: `--vision-native` row + "Native multimodal mode" section. ✅
+- `dev-docs/VISION-NATIVE.md` Status flipped to `implemented (2026-12-20)`; deviations recorded under "Field notes". ✅
+- CHANGELOG entries for every step. ✅ (Step 7 + status-line change under `## Unreleased`)

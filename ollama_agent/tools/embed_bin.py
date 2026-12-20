@@ -5,7 +5,6 @@ multimodal mode (--vision-native / /vision-native on): schema presence is
 the lever, like file tools in the hybrid channel.
 """
 
-import base64
 import os
 
 from ..constants import (
@@ -101,17 +100,12 @@ class EmbedBinTool:
                         f"(e.g. RUN: a whisper CLI) or tell the user.]")
             return (f"[Error: {kind} is not natively supported by the {backend_kind} backend.]")
 
-        # size ceiling — same as /embed-bin
-        size = os.path.getsize(full_path)
-        if size > MAX_EMBED_SIZE:
-            return (f"[Error: File too large ({size / (1024*1024):.1f} MB) — maximum is "
-                    f"{MAX_EMBED_SIZE / (1024*1024):.0f} MB]")
-
-        try:
-            with open(full_path, "rb") as f:
-                b64 = base64.b64encode(f.read()).decode("utf-8")
-        except Exception as e:
-            return f"[Error reading file: {e}]"
+        # size ceiling + optional downscale (vision_native.max_side) + base64 —
+        # shared with /embed-bin via embed_utils so both paths embed identical bytes.
+        from .embed_utils import read_for_embed
+        b64, size, _, err = read_for_embed(full_path, workdir)
+        if err:
+            return f"[Error: {err}]"
 
         filename = os.path.basename(full_path)
         if status == "native":

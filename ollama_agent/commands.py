@@ -889,10 +889,13 @@ class CommandMixin:
         if mime not in IMAGE_MIME_TYPES:
             agent_print(f"[Not an image type: {mime} — /embed-bin only supports image types for vision models]\n")
             return
-        size = os.path.getsize(path)
-        max_size = 20 * 1024 * 1024  # 20 MB
-        if size > max_size:
-            agent_print(f"[Image too large: {size / (1024*1024):.1f} MB — maximum is 20 MB]\n")
+        # size check + optional downscale (vision_native.max_side) + base64 —
+        # shared with the embed-bin tool via embed_utils so both paths embed
+        # identical bytes (Step 7).
+        from .tools.embed_utils import read_for_embed
+        b64, size, _, err = read_for_embed(path, self.workdir)
+        if err:
+            agent_print(f"[{err}]\n")
             return
         if size < 1024:
             size_str = f"{size} B"
@@ -900,14 +903,9 @@ class CommandMixin:
             size_str = f"{size / 1024:.1f} KB"
         else:
             size_str = f"{size / (1024 * 1024):.1f} MB"
-        try:
-            with open(path, "rb") as f:
-                b64 = base64.b64encode(f.read()).decode("utf-8")
-        except Exception as e:
-            agent_print(f"[Error reading file: {e}]\n")
-            return
         filename = os.path.basename(path)
-        self.pending_embeds.append({"filename": filename, "mime": mime, "size": size, "base64": b64})
+        self.pending_embeds.append({"filename": filename, "mime": mime, "size": size, "base64": b64,
+                                    "path": path})
         agent_print(f"[Image embedded: {filename} ({mime}, {size_str}) — type your message or press Enter to send as-is]\n")
 
     def do_memorize(self, args_str):
