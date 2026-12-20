@@ -741,6 +741,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         parts = self.pending_content[:]
         self.pending_content.clear()
         images = [e["base64"] for e in self.pending_embeds]
+        image_mimes = [e.get("mime", "image/jpeg") for e in self.pending_embeds]
         embed_count = len(self.pending_embeds)
         self.pending_embeds.clear()
         if user_input:
@@ -750,7 +751,9 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         if embed_count:
             parts.append(f"[{embed_count} image{'s' if embed_count > 1 else ''} attached — you can see and analyze it directly, no need to use image-analysis tool]")
         text = "\n\n".join(parts)
-        return text, images if images else None
+        if not images:
+            return text, None, None
+        return text, images, image_mimes
     # Phrases that suggest the model intends to act but didn't produce action blocks
     _INTENT_PHRASES = (
         "i'll ", "i will ", "i should ", "first, i", "first i",
@@ -1353,7 +1356,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         self._play_done_sound()
         agent_print(f"Max feedback rounds ({max_rounds}) reached — send a message to continue\n")
 
-    def _send(self, message, images=None, max_rounds=None):
+    def _send(self, message, images=None, max_rounds=None, image_mimes=None):
         # Resolve feedback rounds: explicit arg > session setting (--max-rounds
         # or /max-rounds) > MAX_FEEDBACK_ROUNDS default (3).
         if max_rounds is None:
@@ -1401,6 +1404,12 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         msg = {"role": "user", "content": message}
         if images:
             msg["images"] = images
+            # MIME per image (parallel to "images") — the OpenAI wire
+            # boundary needs it for the data-URI type; native Ollama
+            # ignores it (stripped in its sanitizer). Absent for restored
+            # sessions from before this key existed → jpeg fallback.
+            if image_mimes:
+                msg["image_mimes"] = image_mimes
         self.history.append(msg)
         history_len_before = len(self.history)
         # When skills mode is active, auto-approve all actions — the user has
@@ -1568,8 +1577,8 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                     continue
                 if not user_input:
                     if self.pending_content:
-                        text, images = self._build_message("")
-                        self._send(text, images=images)
+                        text, images, mimes = self._build_message("")
+                        self._send(text, images=images, image_mimes=mimes)
                     elif self.pending_embeds:
                         agent_print("[Image(s) embedded — type your question and press Enter to send]\n")
                     continue
@@ -1600,8 +1609,8 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 if len(user_input.strip()) > 2:
                     self._skill_auto_approve = False
                     self._active_skill = None
-                text, images = self._build_message(user_input)
-                self._send(text, images=images)
+                text, images, mimes = self._build_message(user_input)
+                self._send(text, images=images, image_mimes=mimes)
         finally:
             if hasattr(self, '_job_manager') and self._job_manager:
                 self._job_manager.shutdown()

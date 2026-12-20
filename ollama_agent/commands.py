@@ -1530,8 +1530,8 @@ class CommandMixin:
     def _cmd_multiline(self, args):
         ml_text = self.do_multiline()
         if ml_text:
-            text, images = self._build_message(ml_text)
-            self._send(text, images=images)
+            text, images, mimes = self._build_message(ml_text)
+            self._send(text, images=images, image_mimes=mimes)
         return DISPATCH_CONTINUE
 
     def _cmd_compact(self, args):

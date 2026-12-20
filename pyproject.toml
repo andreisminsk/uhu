@@ -42,6 +42,15 @@ uhu = "ollama_agent.cli:main"
 [tool.setuptools.dynamic]
 version = {file = "uhu-ver.txt"}
 
+[tool.pytest.ini_options]
+# Default collection: the regression suite only. llama-huggingface/ holds
+# manual experiment scripts (heavy deps, live servers); process-tests/ holds
+# signal/interrupt tests that send CTRL_C/CTRL_BREAK console events — on
+# Windows these kill the pytest parent process itself, so they must be run
+# explicitly by path, never in the default suite; the repo root has live
+# one-shot scripts (test_img_analysis_live.py) — same rule.
+testpaths = ["tests"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["ollama_agent*"]

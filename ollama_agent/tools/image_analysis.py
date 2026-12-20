@@ -3,14 +3,8 @@
 import base64
 import os
 
-from ..constants import MIME_TYPES
+from ..constants import MIME_TYPES, IMAGE_MIME_TYPES
 from ..utils import coerce_timeout
-
-# Image MIME types this tool can handle
-IMAGE_MIME_TYPES = {
-    'image/jpeg', 'image/png', 'image/gif', 'image/bmp',
-    'image/webp', 'image/tiff', 'image/x-icon',
-}
 
 
 class ImageAnalysisTool:
@@ -96,10 +90,19 @@ class ImageAnalysisTool:
         api_key = tool_config.get("api_key") or os.environ.get("OLLAMA_API_KEY") or "ollama"
         max_tokens_cfg = tool_config.get("max_tokens", 4096)
 
-        # Per-call overrides
+        # Per-call overrides. max_tokens is a token count, not a timeout —
+        # coerce to a positive int (numeric strings accepted, like
+        # coerce_timeout; bool/None/unparsable/non-positive → config default).
         model = params.get("model") or model
-        max_tokens = coerce_timeout(params.get("max_tokens") or max_tokens_cfg, default=4096)
-        max_tokens = int(max_tokens) if max_tokens else 4096
+        _mt = params.get("max_tokens")
+        if _mt is None or isinstance(_mt, bool):
+            _mt = max_tokens_cfg
+        try:
+            max_tokens = int(float(_mt))
+        except (TypeError, ValueError):
+            max_tokens = 0
+        if max_tokens <= 0:
+            max_tokens = int(max_tokens_cfg) if max_tokens_cfg else 4096
 
         # Read and base64 encode the image
         try:

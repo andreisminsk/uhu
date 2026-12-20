@@ -129,7 +129,32 @@ def test_max_tokens_param_overrides_config(tool, png_file, monkeypatch):
     assert seen["max_completion_tokens"] == 512
 
 
-def test_max_tokens_default_when_unset(tool, png_file, monkeypatch):
+def test_max_tokens_coercion_edge_cases(tool, png_file, monkeypatch):
+    """max_tokens is a token count, not a timeout: positive int coercion.
+    Numeric strings accepted; bool/None/unparsable/non-positive → config
+    default (4096 when unset). Previously routed through coerce_timeout,
+    which returned a float and treated 0 as 'unset' via `or`."""
+    _stub_config(monkeypatch, {
+        "base_url": "http://h", "model": "m", "api_type": "openai", "api_key": "k",
+    })
+    cases = [
+        ("2048", 2048),      # numeric string
+        (1500.0, 1500),       # float → int
+        (True, 4096),         # bool is not a token count
+        ("abc", 4096),       # unparsable
+        (0, 4096),            # non-positive
+        (-5, 4096),
+        (None, 4096),
+    ]
+    for value, expected in cases:
+        seen = {}
+        _fake_openai_sdk(monkeypatch, seen)
+        tool.execute({"path": png_file, "max_tokens": value}, workdir=os.getcwd())
+        assert seen["max_completion_tokens"] == expected, value
+        assert isinstance(seen["max_completion_tokens"], int), value
+
+
+def test_max_tokens_config_default_when_unset(tool, png_file, monkeypatch):
     _stub_config(monkeypatch, {
         "base_url": "http://h", "model": "m", "api_type": "openai", "api_key": "k",
     })
@@ -137,6 +162,21 @@ def test_max_tokens_default_when_unset(tool, png_file, monkeypatch):
     _fake_openai_sdk(monkeypatch, seen)
     tool.execute({"path": png_file}, workdir=os.getcwd())
     assert seen["max_completion_tokens"] == 4096
+
+
+@pytest.mark.parametrize("bad", [0, -5, "abc", True, "", 3.9])
+def test_max_tokens_invalid_falls_back_to_config(tool, png_file, monkeypatch, bad):
+    """max_tokens is a token count, not a timeout: non-positive/bool/unparsable
+    values fall back to the config default; a float is truncated to int."""
+    _stub_config(monkeypatch, {
+        "base_url": "http://h", "model": "m", "api_type": "openai",
+        "api_key": "k", "max_tokens": 20000,
+    })
+    seen = {}
+    _fake_openai_sdk(monkeypatch, seen)
+    tool.execute({"path": png_file, "max_tokens": bad}, workdir=os.getcwd())
+    expected = 3 if bad == 3.9 else 20000
+    assert seen["max_completion_tokens"] == expected
 
 
 # ── api_key resolution ───────────────────────────────────────────────────

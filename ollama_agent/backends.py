@@ -550,6 +550,10 @@ class OllamaNativeBackend(LLMBackend):
                                   "arguments": tc.get("params") or {}}}
                     for tc in ntc if tc.get("name")
                 ]
+            # image_mimes is uhu-internal metadata (parallel to "images",
+            # consumed by the OpenAI wire boundary) — /api/chat has no such
+            # field and may reject unknown keys. Never forward it.
+            nm.pop("image_mimes", None)
             cleaned.append(nm)
         return cleaned
     
@@ -900,12 +904,12 @@ class OpenAIBackend(LLMBackend):
         """Convert messages to OpenAI format and sanitize.
 
         In-context images (AS-IS-HISTORY-ARCH + /embed-bin): uhu stores
-        images as a base64 list under msg["images"] (native Ollama shape).
+        images as a base64 list under msg["images"] (native Ollama shape),
+        with the per-image MIME types in a parallel msg["image_mimes"] list.
         The /v1 wire format needs multimodal content parts — convert here,
-        at the wire boundary, without mutating stored history. MIME is
-        unknown at this point (only base64 survives _build_message), so
-        image/jpeg is used for all images — the common case; servers
-        sniff the actual format from the data anyway.
+        at the wire boundary, without mutating stored history. Sessions
+        restored from before image_mimes existed lack the key → jpeg
+        fallback (servers sniff the actual format from the data anyway).
         """
         sanitized = []
         for m in messages:
@@ -919,11 +923,13 @@ class OpenAIBackend(LLMBackend):
             if images and isinstance(content, str):
                 # Convert to multimodal parts: text + image_url data URIs
                 parts = [{"type": "text", "text": content}]
-                for b64 in images:
+                mimes = m.get("image_mimes")
+                for i, b64 in enumerate(images):
                     if isinstance(b64, str) and b64:
+                        mime = mimes[i] if isinstance(mimes, list) and i < len(mimes) and mimes[i] else "image/jpeg"
                         parts.append({
                             "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                            "image_url": {"url": f"data:{mime};base64,{b64}"},
                         })
                 entry = {"role": m.get("role", "user"), "content": parts}
                 sanitized.append(entry)
