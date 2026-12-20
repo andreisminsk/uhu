@@ -241,7 +241,17 @@ class Win32Terminal(TerminalBackend):
         return text.replace('\r\n', '\n').replace('\r', '\n')
 
     def subprocess_flags(self):
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        # CREATE_NEW_PROCESS_GROUP: Ctrl+C typed at uhu's console is not
+        # delivered to the child (uhu decides when to kill it).
+        # CREATE_NO_WINDOW (field-found 2026-12-20): the child gets NO
+        # console at all. Previously it inherited uhu's console, so a
+        # console control event raised INSIDE the child tree (e.g. a test
+        # calling GenerateConsoleCtrlEvent, or a crashed installer) was
+        # broadcast to every process attached to that console — including
+        # uhu itself — surfacing as a spurious KeyboardInterrupt and a
+        # "[Interrupted]" turn rollback. Output still flows through the
+        # pipes; only the console attachment is severed.
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
 
     def kill_process_tree(self, proc):
         try:

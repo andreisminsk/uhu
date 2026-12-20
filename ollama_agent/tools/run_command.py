@@ -153,6 +153,12 @@ class RunCommandTool:
                 if self._needs_powershell_fallback():
                     # Non-Latin codepage: use PowerShell to avoid path mangling
                     command = self._quote_powershell_paths(command)
+                    # PowerShell parses a leading quoted string as an EXPRESSION,
+                    # not a command — `"C:\...\python.exe" "script.py"` fails
+                    # with ParserError UnexpectedToken. The & call operator makes
+                    # it a command invocation (field-found 2026-12-20).
+                    if command.lstrip().startswith(('"', "'")):
+                        command = "& " + command
                     shell_cmd = ["powershell", "-Command", command]
                 elif self._cmd_needs_script(command):
                     temp_script = self._write_temp_script(command, "bat", workdir)
