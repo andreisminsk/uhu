@@ -18,6 +18,18 @@ DISPATCH_BREAK = "break"
 DISPATCH_WORKDIR_SWITCH = "workdir_switch"
 
 
+def _unquote_path(raw):
+    """Strip one layer of matching outer quotes from a path argument.
+
+    Shared by /attach-bin and /embed-bin. Only a PAIR of identical quotes is
+    removed — a lone leading or trailing quote is kept, since it may be a
+    legitimate part of a filename.
+    """
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+        return raw[1:-1]
+    return raw
+
+
 class CommandMixin:
     """Slash-command handlers: /help, /attach, /search, /peek, /ls, /md, /auto, /compact, /multiline."""
 
@@ -790,9 +802,7 @@ class CommandMixin:
 
     def do_attach_bin(self, args_str):
         """Attach a binary file reference (not content) to the next message."""
-        raw = args_str.strip()
-        if (raw.startswith('"') and raw.endswith('"')) or (raw.startswith("'") and raw.endswith("'")):
-            raw = raw[1:-1]
+        raw = _unquote_path(args_str.strip())
         if not raw:
             agent_print("[Usage: /attach-bin <path>]\n")
             return
@@ -835,9 +845,7 @@ class CommandMixin:
     def do_embed_bin(self, args_str):
         """Embed an image file directly into the next message for vision models."""
         import base64
-        raw = args_str.strip()
-        if (raw.startswith('"') and raw.endswith('"')) or (raw.startswith("'") and raw.endswith("'")):
-            raw = raw[1:-1]
+        raw = _unquote_path(args_str.strip())
         if not raw:
             agent_print("[Usage: /embed-bin <path>]\n")
             return

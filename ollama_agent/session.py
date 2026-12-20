@@ -1438,8 +1438,11 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 self.history.pop()
         except Exception as e:
             err_msg = str(e)
-            # Detect models that don't support images
-            if "400" in err_msg and self.history and "images" in self.history[-1]:
+            # Detect models that don't support images. Both keys travel
+            # together (msg["images"] + parallel msg["image_mimes"]); the
+            # whole message is rolled back below, so no partial cleanup.
+            if ("400" in err_msg and self.history
+                    and ("images" in self.history[-1] or "image_mimes" in self.history[-1])):
                 agent_print("\n[Error: This model does not support images. "
                             "Use a vision-capable model or /attach-bin with --tools instead.]\n")
                 # Remove the failed message with images from history
