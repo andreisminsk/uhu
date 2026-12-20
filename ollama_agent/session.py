@@ -78,7 +78,8 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 tpm_limit=None, max_context=None, no_llm_parsing=False,
                 openai_extra_body=None, temperature=None, max_rounds=None,
                 think_level=None, top_p=None, max_out=None, tools_mode="hybrid",
-                top_k=None, min_p=None, presence_penalty=None, repeat_penalty=None):
+                top_k=None, min_p=None, presence_penalty=None, repeat_penalty=None,
+                vision_native=False):
         _reconfigure_stdout()
         self.quiet = quiet
         
@@ -146,6 +147,12 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         self.tools = tools
         # Tools mode retained for /llm backend swaps (re-evaluated per model).
         self.native_tools = tools_mode != "text"
+        # Native multimodal mode (--vision-native, VISION-NATIVE.md): the main
+        # model sees embedded images/PDF/audio directly; embed-bin tool + prompt
+        # re-ranking; image-analysis demoted to fallback. No capability probing —
+        # the user picks the mode explicitly (design decision 2026-12-20).
+        self.vision_native = vision_native
+        self._vision_degraded = False  # Step 4: sticky hard-reject degrade
         self.mcp = mcp
         self.skills = skills
         self.skills_dir = skills_dir
@@ -302,11 +309,17 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                     agent_print(f"[Skill load warning: {err}]")
                 agent_print()
 
+        # Resolve the active backend kind for the vision capability matrix
+        # (VISION-NATIVE.md Step 1): openai vs ollama. Recomputed on /llm swaps
+        # in _rebuild_backend.
+        self._backend_kind = "openai" if api_type == "openai" else "ollama"
+
         # Build system prompt via centralized builder
         from .system_prompt import build_system_prompt, get_memory_warnings
         system_prompt = build_system_prompt(
             self.workdir, agent=self.agent, tools=self.tools, skills=self.skills,
-            native_tools=self._native_solicit, native_channel=self._native_channel
+            native_tools=self._native_solicit, native_channel=self._native_channel,
+            vision_native=getattr(self, "vision_native", False)
         )
         if system_prompt:
             self.history.append({"role": "system", "content": system_prompt})
@@ -707,6 +720,12 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             self._native_probe is True or (api_type_native and self._native_probe is None))
         self._native_downgrade = (getattr(self, 'tools_mode', 'hybrid') in ("native", "hybrid")
                                   and not self._native_solicit)
+        # Backend kind drives the embed-bin capability matrix (VISION-NATIVE.md);
+        # a swap between api types changes what embed-bin can do natively.
+        self._backend_kind = "openai" if api_type == "openai" else "ollama"
+        # Vision hard-reject degrade is per-backend (Step 4) — same rule as
+        # _tools_drop_notified: a fresh backend re-solicits.
+        self._vision_degraded = False
 
         self._backend = create_backend(
             api_type=api_type, host=host, model=model, ctx_size=ctx_size,

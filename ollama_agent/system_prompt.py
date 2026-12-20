@@ -17,7 +17,8 @@ from .constants import (
 
 
 def build_system_prompt(workdir, agent=True, tools=False, skills=False,
-                        native_tools=False, native_channel="tools"):
+                        native_tools=False, native_channel="tools",
+                        vision_native=False):
     """Build the complete system prompt for a chat session.
 
     native_tools=True selects the native-tools mode prompt (NATIVE-TOOLS-SWITCH-ARCH):
@@ -64,10 +65,19 @@ def build_system_prompt(workdir, agent=True, tools=False, skills=False,
     if tools:
         if native_tools:
             from .tools import tools_native_prompt
-            parts.append(tools_native_prompt(channel=native_channel))
+            parts.append(tools_native_prompt(channel=native_channel,
+                                             vision_native=vision_native))
         else:
             from .tools import tools_system_prompt
-            parts.append(tools_system_prompt(workdir=workdir))
+            parts.append(tools_system_prompt(workdir=workdir,
+                                             vision_native=vision_native))
+
+    # Native multimodal input section (VISION-NATIVE.md) — prompt re-ranking
+    # lands fully in Step 2; the flag is plumbed through from Step 1 so mode
+    # changes mid-session rebuild the prompt identically.
+    if vision_native:
+        from .constants import VISION_NATIVE_PROMPT
+        parts.append(VISION_NATIVE_PROMPT)
 
     if skills:
         from .skills import skills_system_prompt

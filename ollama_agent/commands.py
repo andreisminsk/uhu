@@ -119,6 +119,11 @@ class CommandMixin:
         ctx_msg = f"[ctx: {bar} {source}{total_tokens}/{self.ctx_size} ({pct:.1f}%){cached_part}{warning}]"
         agent_print(ctx_msg)
         self._log("system", ctx_msg)
+        # Vision path indicator (VISION-NATIVE.md Step 1) — transparency: the
+        # user always sees which path is active.
+        vision_msg = f"[vision: {'native' if getattr(self, 'vision_native', False) else 'tool'}]"
+        agent_print(vision_msg)
+        self._log("system", vision_msg)
         # Show ollama balance indicator if using native Ollama API
         if getattr(self, '_api_type', '') == 'ollama':
             try:
@@ -185,7 +190,7 @@ class CommandMixin:
             "  /think-level [lvl|reset]     Show/set thinking effort: off, low, medium, high, max (this session only)\n"
             "  /max-rounds [N|reset]        Show/set max feedback-loop rounds per message 1-20 (this session only)\n"
             "  /sound                       Toggle event sounds (done/question) on/off\n"
-            "  /llm                         Show current API, model, context, host\n"
+            "  /vision-native [on|off|status]  Toggle native multimodal mode (model sees images/PDF/audio directly)\n"
             "  /llm [--api-openai|--api-ollama] [--model <name>] [--ctx <size>] [--host <url>] [--api-key <key>] [--extra-body <path>]\n"
             "                               Switch LLM backend at runtime (history preserved)\n"
             "  /pid                         Show current and parent process IDs\n"
@@ -1410,6 +1415,7 @@ class CommandMixin:
         ("/min-p ", "_cmd_min_p", 6),
         ("/presence-penalty ", "_cmd_presence_penalty", 17),
         ("/repeat-penalty ", "_cmd_repeat_penalty", 16),
+        ("/vision-native", "_cmd_vision_native", 15),
         ("/think-level ", "_cmd_think_level", 13),
         ("/max-rounds ", "_cmd_max_rounds", 12),
         ("/attach-bin", "_cmd_attach_bin", 11),
@@ -1565,6 +1571,98 @@ class CommandMixin:
     def _cmd_timeout(self, args):
         self.do_timeout(args)
         return DISPATCH_CONTINUE
+
+    def _cmd_vision_native(self, args):
+        self.do_vision_native(args)
+        return DISPATCH_CONTINUE
+
+    # ── vision-native mode (VISION-NATIVE.md Step 1) ────────────────────
+
+    def do_vision_native(self, args_str=""):
+        """Toggle/set/show native multimodal mode.
+
+        /vision-native          → toggle
+        /vision-native on|off   → set explicitly
+        /vision-native status   → active mode, backend, capability row,
+                                  configured image fallback model
+        On every state change the system prompt is rebuilt (history[0] replaced,
+        fresh system message + assistant ack — do_sober pattern) so the prompt
+        flips without a restart.
+        """
+        args = (args_str or "").strip().lower()
+        if args == "status":
+            self._print_vision_status()
+            return
+        old = self.vision_native
+        if args in ("on", "off"):
+            self.vision_native = args == "on"
+        elif args == "":
+            self.vision_native = not old
+        else:
+            agent_print("Usage: /vision-native [on|off|status]\n")
+            return
+        if self.vision_native != old:
+            self._reinject_system_prompt(
+                "Native multimodal input " + ("enabled" if self.vision_native else "disabled") + ".")
+            state = "native (embed-bin available; image-analysis is the fallback)" \
+                if self.vision_native else "tool (image-analysis)"
+            agent_print(f"[vision mode: {state}]\n")
+        else:
+            agent_print(f"[vision mode: unchanged — {'native' if self.vision_native else 'tool'}]\n")
+
+    def _print_vision_status(self):
+        """Print mode, backend kind, capability row, and image fallback model."""
+        from .constants import VISION_CAPABILITIES
+        mode = "native" if self.vision_native else "tool"
+        agent_print(f"Vision mode: {mode}")
+        agent_print(f"Backend: {self._backend_kind}")
+        row = VISION_CAPABILITIES.get(self._backend_kind, {})
+        labels = {
+            "image": "image",
+            "pdf": None,      # label decided by value: native → pdf, fallback → pdf (text)
+            "audio": None,
+        }
+        for kind in ("image", "pdf", "audio"):
+            value = row.get(kind, "unsupported")
+            if value == "native":
+                agent_print(f"  {kind}: native")
+            elif value == "fallback":
+                agent_print(f"  {kind}: fallback (text extraction)")
+            else:
+                if kind == "pdf":
+                    # On native Ollama; OpenAI gateways may also reject → same fallback
+                    agent_print("  pdf: fallback (text extraction)")
+                elif kind == "audio":
+                    agent_print("  audio: unsupported (no fallback)")
+                else:
+                    agent_print(f"  {kind}: unsupported")
+        try:
+            from .tools._config import get_config
+            model = get_config().get("tools", {}).get("image_analysis", {}).get("model", "")
+            if model:
+                agent_print(f"Image fallback model: {model}")
+        except Exception:
+            pass
+        agent_print()
+
+    def _reinject_system_prompt(self, ack_text):
+        """Rebuild history[0] with a fresh build_system_prompt and re-inject it
+        as a system message + assistant ack (do_sober pattern) so the model
+        immediately sees the new mode's prompt section."""
+        from .system_prompt import build_system_prompt
+        new_prompt = build_system_prompt(
+            self.workdir, agent=self.agent, tools=self.tools, skills=self.skills,
+            native_tools=self._native_solicit, native_channel=self._native_channel,
+            vision_native=getattr(self, "vision_native", False)
+        )
+        if not new_prompt:
+            return
+        if self.history and self.history[0].get("role") == "system":
+            self.history[0]["content"] = new_prompt
+        else:
+            self.history.insert(0, {"role": "system", "content": new_prompt})
+        self.history.append({"role": "system", "content": new_prompt})
+        self.history.append({"role": "assistant", "content": ack_text})
 
     def _cmd_think_level(self, args):
         self.do_think_level(args)

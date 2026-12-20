@@ -10,7 +10,7 @@ from .constants import ANSI_AGENT, ANSI_RESET, ANSI_TOOL, ANSI_AI
 # color (truecolor green; 2026-11-08): they report model-call stats, so they
 # read as the "model lane", not agent voice. The no-prefix skip-list below
 # already treats them as non-voice lines — this extends that to color.
-_STATUS_PREFIXES = ("[out:", "[ctx:", "[ollama:")
+_STATUS_PREFIXES = ("[out:", "[ctx:", "[ollama:", "[vision:")
 
 
 def agent_print(*args, **kwargs):

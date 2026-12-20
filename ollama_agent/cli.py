@@ -47,7 +47,12 @@ def print_logo():
     print()
 
 
-def main():
+def build_parser():
+    """Build the CLI ArgumentParser.
+
+    Extracted from main() so tests can inspect argparse semantics
+    (defaults, dest names) without executing main().
+    """
     parser = argparse.ArgumentParser(description="Interactive Ollama chat with agentic coder mode")
     parser.add_argument("-v", "--version", action="store_true",
                         help="Show version and exit")
@@ -118,6 +123,10 @@ def main():
                         help="Disable event sounds (done/question notifications). Toggled mid-session with /sound")
     parser.add_argument("--max-rounds", type=int, default=None, dest="max_rounds",
                         help="Max feedback-loop rounds per message (default: 3 interactive, 7 one-shot). Changeable mid-session with /max-rounds")
+    parser.add_argument("--vision-native", action="store_true", dest="vision_native",
+                        help="Native multimodal mode: the main model sees embedded images/PDF/audio "
+                             "directly and can request embeds via the embed-bin tool; "
+                             "image-analysis becomes the fallback")
     parser.add_argument("--tools-mode", choices=["native", "hybrid", "text"], default="hybrid",
                         help="How the model issues actions. native: all actions via native tool calls. "
                              "hybrid (default): file content via FILE/WRITE/EDIT text blocks (diffs, review, rollback), "
@@ -131,7 +140,11 @@ def main():
                         help="Do not print the ASCII logo at startup")
     parser.add_argument("prompt", nargs="*", default=[],
                         help="One-shot prompt — execute and exit (no interactive loop)")
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
 
     # --tools-mode text is the legacy text-protocol mode (former
     # --no-native-tools alias, removed 2026-11-08).
@@ -278,6 +291,7 @@ def main():
         think_level=args.think_level,
         max_rounds=args.max_rounds,
         tools_mode=args.tools_mode,
+        vision_native=args.vision_native,
     )
 
     # Event sounds — single point of muting for all playback

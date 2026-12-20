@@ -370,6 +370,24 @@ VISION_CAPABILITIES = {
     "openai": {"image": "native", "pdf": "native", "audio": "native"},
 }
 
+# Native multimodal mode system-prompt section (VISION-NATIVE.md). Lean by
+# design — a per-session context cost. The embed-bin tool is referenced here
+# before Step 3 registers it: schema presence is gated on vision_native, so
+# the section and the tool land together (Step 3 registers; until then the
+# section ships enabled-but-harmless… actually no: Step 1 gates the SECTION
+# on the flag, Step 3 gates the TOOL schema on the same flag. Between steps
+# 1 and 3 a user with --vision-native sees the section without the tool —
+# acceptable mid-development, final state is consistent.
+VISION_NATIVE_PROMPT = (
+    "## Native multimodal input\n"
+    "You can see embedded images, PDFs, and audio directly in your context.\n"
+    "Use the `embed-bin` tool to load a file into context yourself; do not ask "
+    "the user to embed files.\n"
+    "If an embedded image appears blank or you want a second opinion, use the "
+    "`image-analysis` tool (a dedicated vision model) — it is the fallback, "
+    "not the default."
+)
+
 # ── Job system constants ──────────────────────────────────────────────
 MAX_CONCURRENT_JOBS = 3
 MAX_JOB_LOG_LINES = 1000

@@ -106,7 +106,7 @@ def all_tools():
     return list(_registry.values())
 
 
-def tools_system_prompt(enabled_names=None, workdir=None):
+def tools_system_prompt(enabled_names=None, workdir=None, vision_native=False):
     """Build the system prompt section for enabled tools.
     Filters out tools that have 'enabled: false' in their config.
     """
@@ -155,18 +155,37 @@ def tools_system_prompt(enabled_names=None, workdir=None):
     parts.append("image path directly to it. /attach-bin is NOT required for image-analysis;")
     parts.append("it only adds a file reference to chat context (useful when the user wants")
     parts.append("to discuss the file, or for binary types the tools can't read).")
-    parts.append("NEVER ask the user to /attach-bin or /embed-bin a file before you can analyze")
-    parts.append("it — if you have a path, call the tool with it.")
+    if vision_native:
+        parts.append("Native multimodal input is active: you see embedded images directly.")
+        parts.append("Call the `embed-bin` tool yourself to load a file into your context —")
+        parts.append("do not ask the user to /attach-bin or /embed-bin it.")
+        parts.append("`image-analysis` is the fallback: use it when no embedded image is in")
+        parts.append("context or you want a second opinion from a dedicated vision model.")
+    else:
+        parts.append("NEVER ask the user to /attach-bin or /embed-bin a file before you can analyze")
+        parts.append("it — if you have a path, call the tool with it.")
     return "\n".join(parts)
 
 
-def tools_native_prompt(channel="tools"):
+def tools_native_prompt(channel="tools", vision_native=False):
     """Compact tools section for native-tools mode (NATIVE-TOOLS-SWITCH-ARCH).
 
     Replaces the per-tool prose listing — schemas travel via the /api/chat
     tools param. Keeps only channel-agnostic guidance. channel="hybrid"
     adds the text-block preference for file content (transparency play).
     """
+    when_part = (
+        "- The image-analysis tool reads image files from disk itself — pass any valid\n"
+        "  image path directly; /attach-bin is NOT required for it (that only adds\n"
+        "  a reference to chat context).%s\n"
+        "- For commands that may take longer than 30s, use job_submit; then sleep, job_list, job_result.\n"
+    )
+    if vision_native:
+        line = (" In native multimodal mode call the `embed-bin` tool yourself to load an"
+                " image into context; do not ask the user. `image-analysis` is the fallback.")
+    else:
+        line = (" NEVER ask the user to attach a file before you can analyze it"
+                " — if you have a path, call the tool.")
     parts = [
         "TOOLS: available via native tool calls — names, descriptions, and parameters "
         "are provided by the runtime. Invoke native tools ONLY via tool calls, not text. "
@@ -178,11 +197,7 @@ def tools_native_prompt(channel="tools"):
         "escalate to browser for JS-rendered pages; http_request for APIs/raw HTTP; "
         "curl/wget in run_command is a last resort).\n"
         "- When asked to perform multiple operations, emit ALL tool calls in a single response.\n"
-        "- The image-analysis tool reads image files from disk itself — pass any valid\n"
-        "  image path directly; /attach-bin is NOT required for it (that only adds\n"
-        "  a reference to chat context). NEVER ask the user to attach a file before\n"
-        "  you can analyze it — if you have a path, call the tool.\n"
-        "- For commands that may take longer than 30s, use job_submit; then sleep, job_list, job_result.\n"
+        + when_part % line
     ]
     if channel == "hybrid":
         parts.append(
