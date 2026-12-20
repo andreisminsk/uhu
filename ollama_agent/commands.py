@@ -338,6 +338,13 @@ class CommandMixin:
         agent_print(f"[System prompt re-injected ({len(system_content)} chars)]\n")
         self.show_ctx()
 
+    # Synthetic embed messages (VISION-NATIVE.md): carry pixels only, no
+    # reasoning — hidden from transcript-like paths (compact, save stripping
+    # keeps them as placeholders in Step 5).
+    @staticmethod
+    def _is_synthetic_embed(m):
+        return bool(m.get("_synthetic"))
+
     def do_compact(self, args_str=""):
         # Handle memory compaction: /compact memory [project|agent]
         # /compact force — compact even when every message fits the recent
@@ -369,10 +376,14 @@ class CommandMixin:
                 agent_print(f"[Error compacting memory: {e}]\n")
             return
 
+        # Synthetic embed messages (VISION-NATIVE.md): carry pixels only, no
+        # reasoning — excluded from compaction summarization (the pixels stay
+        # in context by the no-eviction decision; /compact only frees text).
         if not self.history:
             agent_print("[Nothing to compact]\n")
             return
-        msgs = [m for m in self.history if m["role"] != "system"]
+        msgs = [m for m in self.history if m["role"] != "system"
+                and not self._is_synthetic_embed(m)]
         if not msgs:
             agent_print("[Nothing to compact]\n")
             return
@@ -401,6 +412,9 @@ class CommandMixin:
                 # No older messages to summarize — just keep what we have
                 agent_print("[Context is already compact — no older messages to compress]\n")
                 self.show_ctx()
+                # Synthetic messages counted separately for honesty
+                if any(self._is_synthetic_embed(m) for m in self.history):
+                    agent_print("[Synthetic embed messages kept — they carry the embedded binaries]\n")
                 return
             # Forced compaction: summarize the whole conversation, keep no
             # verbatim tail — the proportional budget is exactly what
@@ -441,6 +455,7 @@ class CommandMixin:
                 summary = None
 
         # Rebuild history
+        synths = [m for m in self.history if self._is_synthetic_embed(m)]
         self.history.clear()
         self.history.extend(sys_msgs)
         if summary:
@@ -457,6 +472,10 @@ class CommandMixin:
 
         # Always append recent messages verbatim
         self.history.extend(recent_msgs)
+        # Synthetic embed messages survive compaction verbatim (no-eviction
+        # decision, VISION-NATIVE.md): captured before the clear (line above),
+        # reappended here so the pixels stay in context.
+        self.history.extend(synths)
 
         agent_print(f"[Compacted: {len(older_msgs)} older messages {'summarized' if summary else 'dropped'}, {len(recent_msgs)} recent messages kept]\n")
         self.show_ctx()
@@ -1604,6 +1623,10 @@ class CommandMixin:
         if self.vision_native != old:
             self._reinject_system_prompt(
                 "Native multimodal input " + ("enabled" if self.vision_native else "disabled") + ".")
+            if self.vision_native:
+                # A fresh 'on' is an explicit re-assertion: clear the sticky
+                # hard-reject degrade (Step 4) — the user says try again.
+                self._vision_degraded = False
             state = "native (embed-bin available; image-analysis is the fallback)" \
                 if self.vision_native else "tool (image-analysis)"
             agent_print(f"[vision mode: {state}]\n")

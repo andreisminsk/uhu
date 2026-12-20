@@ -64,6 +64,28 @@ class TokenCounter:
             except Exception:
                 pass  # Fallback to heuristic
 
+    # Flat per-binary token estimate (VISION-NATIVE.md Step 5): embedded
+    # images/binaries are invisible to text-only counting, so the context-
+    # pressure check under-reports. Add a flat estimate per binary. Read
+    # lazily from the vision config; falls back to 1000 when config is
+    # unavailable (module import contexts without a workdir).
+    PER_BINARY_ESTIMATE = 1000
+
+    def _per_binary_estimate(self) -> int:
+        try:
+            from .tools._config import get_vision_config
+            est = get_vision_config().get("token_estimate")
+            if isinstance(est, int) and est > 0:
+                return est
+        except Exception:
+            pass
+        return self.PER_BINARY_ESTIMATE
+
+    _BINARY_KEYS = ("images", "binaries")
+
+    def _binary_addon(self, msg: Dict) -> int:
+        return sum(len(msg.get(k) or []) for k in self._BINARY_KEYS) * self._per_binary_estimate()
+
     def count(self, messages: List[Dict]) -> int:
         """Count tokens in message list. Falls back to char/4 heuristic."""
         if self._encoder:
@@ -77,8 +99,9 @@ class TokenCounter:
                         if isinstance(part, dict) and "text" in part:
                             total += len(self._encoder.encode(part["text"]))
                 total += self.per_message_overhead
+                total += self._binary_addon(msg)
             return total
-        return sum(len(str(m.get("content", ""))) for m in messages) // 4
+        return sum((len(str(m.get("content", ""))) for m in messages), int()) // 4 + sum(self._binary_addon(m) for m in messages)
 
     def count_message(self, msg: Dict) -> int:
         """Count tokens in a single message."""

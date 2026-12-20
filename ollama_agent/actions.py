@@ -425,7 +425,17 @@ class ActionMixin:
             self._pre_cache_tool_target(tool_name, params)
 
         try:
-            result = tool.execute(params, workdir=self.workdir)
+            # Opt-in context kwarg (VISION-NATIVE.md Step 3): tools that
+            # declare wants_context get a context dict from the session —
+            # the exact (params, workdir) call signature is unchanged for
+            # every other tool.
+            wants = getattr(tool, "wants_context", None)
+            if wants:
+                context = self._tool_context({
+                    name: getattr(self, name, None) for name in wants})
+                result = tool.execute(params, workdir=self.workdir, context=context)
+            else:
+                result = tool.execute(params, workdir=self.workdir)
             msg = f"[TOOL {tool_name}]: {result}"
             # Console echo: neutralize screen-control escapes (flood guard) —
             # captured observation (msg) keeps raw bytes for the model/log.
@@ -444,6 +454,15 @@ class ActionMixin:
             msg = f"[TOOL FAILED: {tool_name}: {e}]"
             tool_print(msg + "\n")
             return msg
+
+    def _tool_context(self, data):
+        """Build the opt-in tool context dict (VISION-NATIVE.md Step 3).
+
+        Fills backend_kind from the session's active backend so embed-bin
+        validates against the right capability matrix row.
+        """
+        data["backend_kind"] = getattr(self, "_backend_kind", "openai")
+        return data
 
     def execute_skill(self, action):
         """Execute a skill invocation action."""

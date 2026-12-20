@@ -21,6 +21,44 @@ class PersistenceMixin:
             safe += ".json"
         return os.path.join(self.sessions_dir, safe)
 
+    def _strip_binaries_for_save(self):
+        """Deep-copy history with embedded binaries replaced by placeholders.
+
+        VISION-NATIVE.md Step 5 (save-stripping): session files stay small —
+        base64 pixels/PDF/audio bytes never hit disk. Placeholder carries the
+        filenames so the model can re-embed via embed-bin after /restore.
+        Controlled by vision_native.strip_on_save (default true).
+        """
+        try:
+            from .tools._config import get_vision_config
+            strip = get_vision_config(self.workdir).get("strip_on_save", True)
+        except Exception:
+            strip = True
+        if not strip:
+            return self.history  # untouched — same list, no copy
+        import copy
+        msgs = [m for m in self.history if m["role"] != "system"]
+        if not any(("images" in m or "binaries" in m) for m in msgs):
+            return self.history
+        out = []
+        for m in self.history:
+            if m["role"] == "system":
+                out.append(m)
+                continue
+            if "images" in m or "binaries" in m:
+                m2 = {k: v for k, v in m.items()
+                      if k not in ("images", "image_mimes", "binaries", "bin_paths",
+                                   "_synthetic")}
+                names = list(m.get("bin_paths") or [])
+                if not names:
+                    imgs = m.get("images") or []
+                    names = [f"image-{i + 1}" for i in range(len(imgs))]
+                m2["bin_placeholder"] = names
+                out.append(m2)
+            else:
+                out.append(m)
+        return out
+
     def _auto_name(self):
         project_name = os.path.basename(self.workdir) or "session"
         return f"{project_name}_{datetime.now().strftime('%Y%m%d_%H%M')}"
@@ -31,7 +69,7 @@ class PersistenceMixin:
             return
         path = self._session_path(self.autosave_name)
         data = {"saved": datetime.now().isoformat(), "model": self.model, "ctx_size": self.ctx_size,
-                "messages": len(msgs), "history": self.history}
+                "messages": len(msgs), "history": self._strip_binaries_for_save()}
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
@@ -132,6 +170,15 @@ class PersistenceMixin:
             for w in get_memory_warnings(self.workdir):
                 agent_print(f"[⚠ {w}]")
             loaded = [m for m in data["history"] if m["role"] != "system"]
+            # Render bin placeholders into the content (VISION-NATIVE.md Step 5):
+            # /restore shows "[image: name]"; the prompt already tells the model
+            # it can re-embed via embed-bin.
+            for m in loaded:
+                if "bin_placeholder" in m:
+                    ph = ", ".join(m["bin_placeholder"])
+                    m["content"] = (m["content"] +
+                                    f"\n[{ph} — no longer in context; re-embed with the embed-bin tool if needed]")
+                    del m["bin_placeholder"]
             # Only load messages that fit within 80% of context, keeping most recent
             # Token estimate: tokens ≈ len(content) / 4
             def _est_tokens(msgs):

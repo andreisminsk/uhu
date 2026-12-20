@@ -4,6 +4,7 @@ from ._config import DEFAULT_CONFIG, CONFIG_FILENAME, load_config, get_config, s
 from .web_fetch import WebFetchTool
 from .web_search import WebSearchTool
 from .image_analysis import ImageAnalysisTool
+from .embed_bin import EmbedBinTool
 from .google_calendar import GoogleCalendarTool
 from .google_search import GoogleSearchTool
 from .llm_query import LlmQueryTool
@@ -225,7 +226,7 @@ def tools_native_prompt(channel="tools", vision_native=False):
 _NATIVE_TEXT_DUPLICATES = frozenset({"read_file", "write_file", "replace_in_file"})
 
 
-def tools_schemas(enabled_names=None, workdir=None, channel="tools"):
+def tools_schemas(enabled_names=None, workdir=None, channel="tools", vision_native=False):
     """Build the native tools array for /api/chat (NATIVE-TOOLS-SWITCH-ARCH).
 
     Same config filtering as tools_system_prompt: tools disabled in
@@ -240,6 +241,11 @@ def tools_schemas(enabled_names=None, workdir=None, channel="tools"):
     tools_config = config.get("tools", {})
     tools = all_tools() if enabled_names is None else [t for t in all_tools() if t.name in enabled_names]
     tools = [t for t in tools if tools_config.get(t.name, {}).get("enabled", True)]
+    if not vision_native:
+        # embed-bin is a native-multimodal-mode tool: schema presence is the
+        # lever (VISION-NATIVE.md Step 3) — registered always (audit covers
+        # it) but sold to the model only when the mode is on.
+        tools = [t for t in tools if t.name != "embed-bin"]
     out = []
     for t in tools:
         # Duck-typed: most tool classes don't subclass Tool, so build the
@@ -331,6 +337,7 @@ register(PytestTool())
 register(NpmBuildTool())
 from .jobs import JobSubmitTool, JobListTool, JobResultTool, JobCancelTool, JobLogTool
 
+register(EmbedBinTool())
 register(ModelTestTool())
 register(JobSubmitTool())
 register(JobListTool())

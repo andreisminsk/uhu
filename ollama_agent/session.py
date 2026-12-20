@@ -504,7 +504,8 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             return None
         from .tools import tools_schemas
         schemas = tools_schemas(workdir=self.workdir,
-                                channel=getattr(self, '_native_channel', 'tools'))
+                                channel=getattr(self, '_native_channel', 'tools'),
+                                vision_native=getattr(self, 'vision_native', False))
         return schemas or None
 
     @staticmethod
@@ -755,6 +756,52 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         # Fresh backend — re-probe: the new model may accept or reject the
         # tools param (degrade state was reset above).
         self._probe_native_tools()
+
+    def _drain_embeds(self):
+        """Drain pending_embeds → (images, mimes); factored for the Step 3
+        synthetic embed message (VISION-NATIVE.md)."""
+        images = [e["base64"] for e in self.pending_embeds]
+        image_mimes = [e.get("mime", "image/jpeg") for e in self.pending_embeds]
+        embed_count = len(self.pending_embeds)
+        self.pending_embeds.clear()
+        return images, image_mimes, embed_count
+
+    def _drain_tool_embeds(self):
+        """Drain tool-requested embeds into a synthetic user message.
+
+        Called after a feedback-round's tool-result observation is appended
+        and before the next model call: a tool result cannot carry an image
+        (tool role is text-only on the OpenAI wire), so embed-bin returns a
+        text ack and the harness appends the pixels separately. One message
+        per round even when several embeds were requested. Marked _synthetic
+        (hidden from transcript display, skipped by /compact summarization).
+        """
+        if not getattr(self, "pending_embeds", None):
+            return None
+        drained = list(getattr(self, "pending_embeds", []))
+        images, image_mimes, embed_count = self._drain_embeds()
+        names = ", ".join(e["filename"] for e in drained)
+        size_bits = []
+        for e in drained:
+            size = e.get("size", 0)
+            if size < 1024:
+                size_bits.append(f"{size} B")
+            elif size < 1024 * 1024:
+                size_bits.append(f"{size / 1024:.1f} KB")
+            else:
+                size_bits.append(f"{size / (1024 * 1024):.1f} MB")
+        pronoun = "it" if embed_count == 1 else "them"
+        msg = {
+            "role": "user",
+            "content": (f"[{embed_count} embedded file{'s' if embed_count > 1 else ''}: "
+                        f"{names} ({', '.join(size_bits)} — you can see {pronoun} directly]"),
+            "images": images,
+            "image_mimes": image_mimes,
+            "_synthetic": True,
+            # Step 4 fallback: original disk paths; parallel to images.
+            "bin_paths": [e.get("path", "") for e in drained],
+        }
+        return msg
 
     def _build_message(self, user_input):
         parts = self.pending_content[:]
@@ -1259,6 +1306,12 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 else:
                     self._play_done_sound()
                     agent_print("Done — no more actions\n")
+                    # Early-return path: drain tool-requested embeds before
+                    # the turn ends, so embed ack + 'Done' still lands the
+                    # pixels in history (the next user turn sees them).
+                    synthetic = self._drain_tool_embeds()
+                    if synthetic:
+                        self.history.append(synthetic)
                     return
             self._log("system", obs)
             self.history.append({"role": "user", "content": obs})
@@ -1290,6 +1343,13 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             # Write back accumulated counts — the next send's identical
             # re-prompt must see the repetition, warn across the boundary.
             self._cross_sig_rounds = dict(action_sig_rounds)
+            # Synthetic embed message (VISION-NATIVE.md Step 3): a tool result
+            # cannot carry an image — if embed-bin ran this round, drain its
+            # pending_embeds into a separate user message BEFORE the model
+            # call, so the pixels land in context for this very call.
+            synthetic = self._drain_tool_embeds()
+            if synthetic:
+                self.history.append(synthetic)
             # Call model for feedback (whether read-only or not)
             self._check_context_pressure()
             try:
