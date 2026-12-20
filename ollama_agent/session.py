@@ -1681,7 +1681,8 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         agent_print(f"Connected | {backend_info} | Model: {self.model} | "
               f"Context: {self.ctx_size}{think_part}{topp_part} | Stream: {self.stream} | Agent: {self.agent} | "
               f"Tools: {self.tools}{native_part} | Skills: {self.skills} | Thinking: {self.thinking} | "
-              f"Cache: {self.cache_files} | Autosave: {self.autosave}")
+              f"Cache: {self.cache_files} | Autosave: {self.autosave} | "
+              f"Vision: {'native' if getattr(self, 'vision_native', False) else 'tool'}")
         agent_print(f"Platform: {info['platform_label']} | Shell: {info['shell_label']}")
         if self.agent:
             agent_print(f"Workdir: {self.workdir}")

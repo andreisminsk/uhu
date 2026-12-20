@@ -366,22 +366,21 @@ class TestVisionPromptReinject:
 
 
 class TestVisionStatusLine:
-    def test_show_ctx_appends_vision_when_native(self, make_session, out):
+    def test_show_ctx_no_vision_line(self, make_session, out):
+        """Owner decision 2026-12-20: the per-ctx [vision: ...] line is gone —
+        the mode shows at startup (Connected line) and on /vision-native change."""
         s = make_session(vision_native=True)
         s.show_ctx()
-        assert any("vision: native" in line for line in out)
+        assert not any("vision:" in line for line in out)
 
-    def test_show_ctx_appends_tool_by_default(self, make_session, out):
+    def test_mode_change_logged(self, make_session, out, monkeypatch):
         s = make_session()
-        s.show_ctx()
-        assert any("vision: tool" in line for line in out)
-
-    def test_logged_with_ctx(self, make_session, out, monkeypatch):
-        s = make_session(vision_native=True)
         logged = []
         monkeypatch.setattr(s, "_log", lambda role, msg: logged.append((role, msg)))
-        s.show_ctx()
-        assert any("vision: native" in msg for _, msg in logged)
+        _run_cmd(s, "/vision-native on")
+        assert any("/vision-native: on" in msg for _, msg in logged)
+        _run_cmd(s, "/vision-native off")
+        assert any("/vision-native: off" in msg for _, msg in logged)
 
 
 # ── Step 1: prompt text flips (NEVER-ask lines) ─────────────────────────

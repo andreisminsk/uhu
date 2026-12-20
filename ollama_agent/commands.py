@@ -119,11 +119,6 @@ class CommandMixin:
         ctx_msg = f"[ctx: {bar} {source}{total_tokens}/{self.ctx_size} ({pct:.1f}%){cached_part}{warning}]"
         agent_print(ctx_msg)
         self._log("system", ctx_msg)
-        # Vision path indicator (VISION-NATIVE.md Step 1) — transparency: the
-        # user always sees which path is active.
-        vision_msg = f"[vision: {'native' if getattr(self, 'vision_native', False) else 'tool'}]"
-        agent_print(vision_msg)
-        self._log("system", vision_msg)
         # Show ollama balance indicator if using native Ollama API
         if getattr(self, '_api_type', '') == 'ollama':
             try:
@@ -1636,6 +1631,7 @@ class CommandMixin:
             state = "native (embed-bin available; image-analysis is the fallback)" \
                 if self.vision_native else "tool (image-analysis)"
             agent_print(f"[vision mode: {state}]\n")
+            self._log("system", f"[/vision-native: {'on' if self.vision_native else 'off'} — {state}]")
         else:
             agent_print(f"[vision mode: unchanged — {'native' if self.vision_native else 'tool'}]\n")
 
