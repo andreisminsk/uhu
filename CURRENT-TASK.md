@@ -17,15 +17,20 @@ Owner adjustments made during the work (2026-12-20):
 
 ## Decisions (owner, 2026-12-20) — closed, no action needed
 
-- `embed-bin` in `--tools-mode text`: it is an ordinary tool — listed in the text-protocol prompt whenever enabled (already the behavior of `tools_system_prompt`); only its *native schema* is gated on the mode (a schema for a tool the model has no reason to call is dead weight). No change.
+- `embed-bin` in `--tools-mode text`: it is an ordinary tool — listed in the text-protocol prompt whenever enabled. **Super session 2026-12-20 evening:** the same now holds for the native schema — `tools_schemas()` ships it unconditionally (mid-session flip left a stale snapshot and steered to image-analysis; owner decision).
 - `vision_mode.token_estimate`: default **1000** accepted (it feeds the context-pressure warnings only).
 - Hard-reject fallback on non-400 errors: **not changed** — owner will decide after real use.
 - `vision_mode.max_side`: default **0 (off)** accepted. Downscaling is lossy; a 2-monitor screenshot at 1568 px is unreadable. Users set it per project (e.g. 2048, or 3840 to keep a 2×1080p span 1:1).
 
-## Remaining work
+**TASK CLOSED 2026-12-20 (evening) — heavy-test audit done, steering audited, no remaining work.**
 
-1. **Heavy-test audit (machine-safety).** 13 tests are quarantined behind `UHU_VISION_HEAVY=1` (classes `TestSyntheticMessage`, `TestSaveStripping`, `TestSendHardReject` in `tests/test_vision_native.py`). Earlier runs with session-interop tests stalled the machine (memory → 100% in seconds; one run exited with StackOverflow `0xC00000FD`). Two causes were already fixed and committed: a `builtins.__import__` stub that recursed infinitely, and real `JobManager` instances leaking `_watch` threads (fixture now stubs both, and hard-stubs `backend.call`). The remaining recursion source in the `_send`/`_feedback_loop`/`do_compact` interplay is **not yet identified** — audit by code review first; then run the quarantined classes ONE AT A TIME via `job_submit` with a hard timeout (never in-process, never the whole file at once). Do not run the quarantined tests on a machine with other work in flight.
-
+1. **Heavy-test audit (machine-safety) — DONE, verdict: audited-safe, quarantine retained as env-var guard.** All three quarantined classes ran one at a time via `job_submit` with hard timeouts on an idle machine (RAM flat ~22%, no memory climb):
+   - `TestSyntheticMessage`: 5 passed (0.28s)
+   - `TestSaveStripping`: 4 passed (0.29s)
+   - `TestSendHardReject`: 3 passed + 1 failed → bug fixed → 4 passed (0.22s)
+   Code review of `_send`/`_feedback_loop`/`do_compact` found no recursion source: round caps (`max_rounds`, `max_consecutive_read_only`), sticky flags (`_vision_degraded`, `_tools_drop_notified`), and sanity-checked summaries bound every path; the two previously fixed hazards (builtins.__import__ recursion stub, JobManager `_watch` thread leaks) covered the field stall. The env-var quarantine stays as a machine-safety guard (tests still skipped by default), but the verdict "audited-safe, run individually under job_submit when needed" replaces "not yet identified".
+2. **Audit bonus fix:** `test_vision_on_clears_sticky` exposed that the sticky hard-reject degrade was only cleared when the vision mode CHANGED — re-asserting `/vision-mode native` (or `on`) in an already-native session left the fallback armed, contradicting the documented reset. Fixed in `commands.do_vision_mode`: the clear fires on every fresh `native` (flip or re-assert) with a visible notice.
+3. **Field round recorded above** (Post-rename field round): embed-bin schema ungated (owner decision), native prompt re-ranked, tools-mode ladder kept image-analysis-first, negative-case tool-call teaching line added.
 
 ## Rules for this task (unchanged)
 

@@ -1627,16 +1627,24 @@ class CommandMixin:
         if new != old:
             self._reinject_system_prompt(
                 "Native multimodal input " + ("enabled" if new == "native" else "disabled") + ".")
-            if new == "native":
-                # A fresh 'native' is an explicit re-assertion: clear the sticky
-                # hard-reject degrade (Step 4) — the user says try again.
-                self._vision_degraded = False
             state = "native (embed-bin available; image-analysis is the fallback)" \
                 if new == "native" else "tools (image-analysis)"
             agent_print(f"[vision mode: {state}]\n")
             self._log("system", f"[/vision-mode: {new} — {state}]")
         else:
             agent_print(f"[vision mode: unchanged — {new}]\n")
+        if new == "native":
+            # A fresh 'native' is an explicit re-assertion: clear the sticky
+            # hard-reject degrade (Step 4) — the user says try again. Fires on
+            # both a real flip to native AND a re-assert while already native
+            # (heavy-audit field find 2026-12-20: the clear previously lived
+            # inside the changed-mode branch, so /vision-mode on in an
+            # already-native session left the sticky fallback armed — the
+            # CHANGELOG documents "on resets the sticky flag").
+            if self._vision_degraded:
+                self._vision_degraded = False
+                agent_print("[native re-asserted — sticky image-analysis fallback cleared]\n")
+                self._log("system", "[/vision-mode: native re-asserted — sticky image-analysis fallback cleared]")
 
     def _print_vision_status(self):
         """Print mode, backend kind, capability row, and image fallback model."""
