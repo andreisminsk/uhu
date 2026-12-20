@@ -339,6 +339,37 @@ IMAGE_MIME_TYPES = {
     'image/webp', 'image/tiff', 'image/x-icon',
 }
 
+# Binary kinds the embed-bin tool can route (dev-docs/VISION-NATIVE.md):
+# PDF + audio extensions. Image MIMEs live in IMAGE_MIME_TYPES; both sets
+# are looked up via MIME_TYPES by file extension. (svg → image/svg+xml is
+# not natively supported by either backend despite the image/* prefix —
+# excluded from BIN_IMAGE_EXTENSIONS below.)
+BIN_MIME_TYPES = {
+    # Audio (audio/x-wav and audio/mp4 alias wav/m4a in MIME_TYPES)
+    'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/ogg',
+}
+
+# Extensions classified per kind — embed-bin routes validation + fallback
+# by kind. Subclassing the image list per VISION_CAPABILITIES (svg dropped).
+BIN_IMAGE_EXTENSIONS = {ext for ext, mime in MIME_TYPES.items()
+                        if mime in IMAGE_MIME_TYPES}
+BIN_PDF_EXTENSIONS = {ext for ext, mime in MIME_TYPES.items()
+                      if mime == 'application/pdf'}
+BIN_AUDIO_EXTENSIONS = {ext for ext, mime in MIME_TYPES.items()
+                        if mime in BIN_MIME_TYPES}
+
+# Capability matrix — what each backend can natively take per binary kind
+# (dev-docs/VISION-NATIVE.md). Values: native (send as a wire part),
+# fallback (route to a text fallback), unsupported (tool errors).
+# Verified 2026-12-20:
+#   ollama: images only (/api/chat has no PDF/audio field)
+#   openai: images + PDF (file part) + audio (input_audio part),
+#           provider-dependent — a 400 on the part is the fallback signal
+VISION_CAPABILITIES = {
+    "ollama": {"image": "native", "pdf": "unsupported", "audio": "unsupported"},
+    "openai": {"image": "native", "pdf": "native", "audio": "native"},
+}
+
 # ── Job system constants ──────────────────────────────────────────────
 MAX_CONCURRENT_JOBS = 3
 MAX_JOB_LOG_LINES = 1000
