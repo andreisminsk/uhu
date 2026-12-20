@@ -185,7 +185,7 @@ class CommandMixin:
             "  /think-level [lvl|reset]     Show/set thinking effort: off, low, medium, high, max (this session only)\n"
             "  /max-rounds [N|reset]        Show/set max feedback-loop rounds per message 1-20 (this session only)\n"
             "  /sound                       Toggle event sounds (done/question) on/off\n"
-            "  /vision-native [on|off|status]  Toggle native multimodal mode (model sees images/PDF/audio directly)\n"
+            "  /vision-mode [native|tools|status]  How the model sees images/PDF/audio: native (directly, embed-bin tool) or tools (image-analysis)\n"
             "  /llm [--api-openai|--api-ollama] [--model <name>] [--ctx <size>] [--host <url>] [--api-key <key>] [--extra-body <path>]\n"
             "                               Switch LLM backend at runtime (history preserved)\n"
             "  /pid                         Show current and parent process IDs\n"
@@ -853,7 +853,7 @@ class CommandMixin:
             f"  Extension: {ext}"
         )
         if mime.startswith("image/"):
-            if getattr(self, "vision_native", False):
+            if self.vision_native:
                 ref += (
                     f"\n  This is an image — native multimodal mode is on, so call the "
                     f"`embed-bin` tool with this path to load it into your context."
@@ -889,7 +889,7 @@ class CommandMixin:
         if mime not in IMAGE_MIME_TYPES:
             agent_print(f"[Not an image type: {mime} — /embed-bin only supports image types for vision models]\n")
             return
-        # size check + optional downscale (vision_native.max_side) + base64 —
+        # size check + optional downscale (vision_mode.max_side) + base64 —
         # shared with the embed-bin tool via embed_utils so both paths embed
         # identical bytes (Step 7).
         from .tools.embed_utils import read_for_embed
@@ -1433,7 +1433,8 @@ class CommandMixin:
         ("/min-p ", "_cmd_min_p", 6),
         ("/presence-penalty ", "_cmd_presence_penalty", 17),
         ("/repeat-penalty ", "_cmd_repeat_penalty", 16),
-        ("/vision-native", "_cmd_vision_native", 15),
+        ("/vision-mode", "_cmd_vision_mode", 15),
+        ("/vision-native", "_cmd_vision_mode", 15),  # alias
         ("/think-level ", "_cmd_think_level", 13),
         ("/max-rounds ", "_cmd_max_rounds", 12),
         ("/attach-bin", "_cmd_attach_bin", 11),
@@ -1590,19 +1591,20 @@ class CommandMixin:
         self.do_timeout(args)
         return DISPATCH_CONTINUE
 
-    def _cmd_vision_native(self, args):
-        self.do_vision_native(args)
+    def _cmd_vision_mode(self, args):
+        self.do_vision_mode(args)
         return DISPATCH_CONTINUE
 
     # ── vision-native mode (VISION-NATIVE.md Step 1) ────────────────────
 
-    def do_vision_native(self, args_str=""):
-        """Toggle/set/show native multimodal mode.
+    def do_vision_mode(self, args_str=""):
+        """Set/show the vision mode: native (main model sees files directly) or
+        tools (image-analysis detour).
 
-        /vision-native          → toggle
-        /vision-native on|off   → set explicitly
-        /vision-native status   → active mode, backend, capability row,
-                                  configured image fallback model
+        /vision-mode              → toggle native <-> tools
+        /vision-mode native|tools → set explicitly (on|off accepted as synonyms)
+        /vision-mode status       → active mode, backend, capability row,
+                                    configured image fallback model
         On every state change the system prompt is rebuilt (history[0] replaced,
         fresh system message + assistant ack — do_sober pattern) so the prompt
         flips without a restart.
@@ -1611,32 +1613,35 @@ class CommandMixin:
         if args == "status":
             self._print_vision_status()
             return
-        old = self.vision_native
-        if args in ("on", "off"):
-            self.vision_native = args == "on"
+        old = self.vision_mode
+        if args in ("native", "on"):
+            new = "native"
+        elif args in ("tools", "off"):
+            new = "tools"
         elif args == "":
-            self.vision_native = not old
+            new = "tools" if old == "native" else "native"
         else:
-            agent_print("Usage: /vision-native [on|off|status]\n")
+            agent_print("Usage: /vision-mode [native|tools|status]\n")
             return
-        if self.vision_native != old:
+        self.vision_mode = new
+        if new != old:
             self._reinject_system_prompt(
-                "Native multimodal input " + ("enabled" if self.vision_native else "disabled") + ".")
-            if self.vision_native:
-                # A fresh 'on' is an explicit re-assertion: clear the sticky
+                "Native multimodal input " + ("enabled" if new == "native" else "disabled") + ".")
+            if new == "native":
+                # A fresh 'native' is an explicit re-assertion: clear the sticky
                 # hard-reject degrade (Step 4) — the user says try again.
                 self._vision_degraded = False
             state = "native (embed-bin available; image-analysis is the fallback)" \
-                if self.vision_native else "tool (image-analysis)"
+                if new == "native" else "tools (image-analysis)"
             agent_print(f"[vision mode: {state}]\n")
-            self._log("system", f"[/vision-native: {'on' if self.vision_native else 'off'} — {state}]")
+            self._log("system", f"[/vision-mode: {new} — {state}]")
         else:
-            agent_print(f"[vision mode: unchanged — {'native' if self.vision_native else 'tool'}]\n")
+            agent_print(f"[vision mode: unchanged — {new}]\n")
 
     def _print_vision_status(self):
         """Print mode, backend kind, capability row, and image fallback model."""
         from .constants import VISION_CAPABILITIES
-        mode = "native" if self.vision_native else "tool"
+        mode = getattr(self, "vision_mode", "tools")
         agent_print(f"Vision mode: {mode}")
         agent_print(f"Backend: {self._backend_kind}")
         row = VISION_CAPABILITIES.get(self._backend_kind, {})
@@ -1676,7 +1681,7 @@ class CommandMixin:
         new_prompt = build_system_prompt(
             self.workdir, agent=self.agent, tools=self.tools, skills=self.skills,
             native_tools=self._native_solicit, native_channel=self._native_channel,
-            vision_native=getattr(self, "vision_native", False)
+            vision_native=self.vision_native
         )
         if not new_prompt:
             return

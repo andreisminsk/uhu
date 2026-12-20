@@ -27,7 +27,7 @@ class PersistenceMixin:
         VISION-NATIVE.md Step 5 (save-stripping): session files stay small —
         base64 pixels/PDF/audio bytes never hit disk. Placeholder carries the
         filenames so the model can re-embed via embed-bin after /restore.
-        Controlled by vision_native.strip_on_save (default true).
+        Controlled by vision_mode.strip_on_save (default true).
         """
         try:
             from .tools._config import get_vision_config

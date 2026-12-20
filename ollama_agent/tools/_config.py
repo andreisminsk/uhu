@@ -93,7 +93,7 @@ DEFAULT_CONFIG = {
     # Loaded after workdir .skills/ and ~/.uhu/skills/ (see session.py).
     "extra_skills_dirs": [],
     # Native multimodal mode (dev-docs/VISION-NATIVE.md).
-    "vision_native": {
+    "vision_mode": {
         "token_estimate": 1000,   # flat per-binary token estimate for context pressure
         "strip_on_save": True,    # /save strips binaries to placeholders
         "max_side": 0,            # downscale images before embedding (0 = off)
@@ -102,7 +102,7 @@ DEFAULT_CONFIG = {
 
 
 def get_vision_config(workdir=None):
-    """Return the vision_native config section with user overrides merged in.
+    """Return the vision_mode config section with user overrides merged in.
 
     Mirrors the image-analysis accessor pattern (_get_tool_config): deep-merge
     DEFAULT_CONFIG with the loaded config so a user config setting only some
@@ -111,8 +111,8 @@ def get_vision_config(workdir=None):
     config = json.loads(json.dumps(DEFAULT_CONFIG))  # deep copy
     loaded = load_config(workdir)
     _deep_merge(config, loaded)
-    vision = config.get("vision_native", {})
-    defaults = DEFAULT_CONFIG["vision_native"]
+    vision = config.get("vision_mode", {})
+    defaults = DEFAULT_CONFIG["vision_mode"]
     return {
         "token_estimate": vision.get("token_estimate", defaults["token_estimate"]),
         "strip_on_save": vision.get("strip_on_save", defaults["strip_on_save"]),

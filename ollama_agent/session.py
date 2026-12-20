@@ -79,7 +79,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 openai_extra_body=None, temperature=None, max_rounds=None,
                 think_level=None, top_p=None, max_out=None, tools_mode="hybrid",
                 top_k=None, min_p=None, presence_penalty=None, repeat_penalty=None,
-                vision_native=False):
+                vision_mode="tools"):
         _reconfigure_stdout()
         self.quiet = quiet
         
@@ -147,11 +147,14 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         self.tools = tools
         # Tools mode retained for /llm backend swaps (re-evaluated per model).
         self.native_tools = tools_mode != "text"
-        # Native multimodal mode (--vision-native, VISION-NATIVE.md): the main
-        # model sees embedded images/PDF/audio directly; embed-bin tool + prompt
-        # re-ranking; image-analysis demoted to fallback. No capability probing —
-        # the user picks the mode explicitly (design decision 2026-12-20).
-        self.vision_native = vision_native
+        # Vision mode (--vision-mode native|tools, VISION-NATIVE.md): in native
+        # mode the main model sees embedded images/PDF/audio directly; embed-bin
+        # tool + prompt re-ranking; image-analysis demoted to fallback. No
+        # capability probing — the user picks the mode explicitly (2026-12-20).
+        # Accepts the mode string; a bool is tolerated for programmatic callers
+        # (True == "native") so tests/embedding code keep working.
+        self.vision_mode = ("native" if vision_mode else "tools") \
+            if isinstance(vision_mode, bool) else (vision_mode or "tools")
         self._vision_degraded = False  # Step 4: sticky hard-reject degrade
         self.mcp = mcp
         self.skills = skills
@@ -319,7 +322,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         system_prompt = build_system_prompt(
             self.workdir, agent=self.agent, tools=self.tools, skills=self.skills,
             native_tools=self._native_solicit, native_channel=self._native_channel,
-            vision_native=getattr(self, "vision_native", False)
+            vision_native=self.vision_native
         )
         if system_prompt:
             self.history.append({"role": "system", "content": system_prompt})
@@ -505,7 +508,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         from .tools import tools_schemas
         schemas = tools_schemas(workdir=self.workdir,
                                 channel=getattr(self, '_native_channel', 'tools'),
-                                vision_native=getattr(self, 'vision_native', False))
+                                vision_native=self.vision_native)
         return schemas or None
 
     @staticmethod
@@ -789,7 +792,12 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                            f"be re-analyzed — no disk path recorded. Re-request with a path.]")
         text = "\n\n".join(results)
         self.history.append({"role": "user", "content": text})
-        self._log("system", "[/vision-native fallback observation appended]")
+        self._log("system", "[/vision-mode fallback observation appended]")
+
+    @property
+    def vision_native(self):
+        """True when the active vision mode is native multimodal input."""
+        return getattr(self, "vision_mode", "tools") == "native"
 
     def _on_image_paste(self, path):
         """Alt+V clipboard image in native multimodal mode (Step 7).
@@ -800,7 +808,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         when it took the paste; False (non-native mode, unreadable file) keeps
         the legacy `[Pasted image: <path>]` reference behavior.
         """
-        if not getattr(self, "vision_native", False):
+        if not self.vision_native:
             return False
         from .tools.embed_utils import read_for_embed
         b64, size, mime, err = read_for_embed(path, self.workdir)
@@ -1601,7 +1609,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             if "400" in err_msg and carries_bins:
                 failed = self.history.pop()  # remove the rejected message
                 self._log("system", f"[Server rejected embedded binary: {e}]")
-                if not getattr(self, "vision_native", False):
+                if not self.vision_native:
                     # Legacy path (user-side /embed-bin, mode off): unchanged notice.
                     agent_print("\n[Error: This model does not support images. "
                                 "Use a vision-capable model or /attach-bin with --tools instead.]\n")
@@ -1703,7 +1711,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
               f"Context: {self.ctx_size}{think_part}{topp_part} | Stream: {self.stream} | Agent: {self.agent} | "
               f"Tools: {self.tools}{native_part} | Skills: {self.skills} | Thinking: {self.thinking} | "
               f"Cache: {self.cache_files} | Autosave: {self.autosave} | "
-              f"Vision: {'native' if getattr(self, 'vision_native', False) else 'tool'}")
+              f"Vision: {getattr(self, 'vision_mode', 'tools')}")
         agent_print(f"Platform: {info['platform_label']} | Shell: {info['shell_label']}")
         if self.agent:
             agent_print(f"Workdir: {self.workdir}")

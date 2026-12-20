@@ -1,9 +1,9 @@
-"""Tests for --vision-native (native multimodal mode).
+"""Tests for --vision-mode (native multimodal mode).
 
 One file, sections per implementation step (dev-docs/VISION-NATIVE.md plan).
 
-Step 0 — capability matrix + vision_native config (foundation, no behavior).
-Step 1 — mode flag + /vision-native slash command + status (UX surface).
+Step 0 — capability matrix + vision_mode config (foundation, no behavior).
+Step 1 — mode flag + /vision-mode slash command + status (UX surface).
 """
 
 import json
@@ -212,12 +212,12 @@ class TestBinKindSets:
         assert not BIN_PDF_EXTENSIONS & BIN_AUDIO_EXTENSIONS
 
 
-# ── Step 0: vision_native config section ───────────────────────────────
+# ── Step 0: vision_mode config section ───────────────────────────────
 
 
 class TestVisionConfig:
     def test_default_config_section(self):
-        assert DEFAULT_CONFIG["vision_native"] == {
+        assert DEFAULT_CONFIG["vision_mode"] == {
             "token_estimate": 1000,
             "strip_on_save": True,
             "max_side": 0,
@@ -232,7 +232,7 @@ class TestVisionConfig:
 
     def test_accessor_deep_merges_user_override(self, tmp_path):
         (tmp_path / ".ollama_agent.json").write_text(
-            json.dumps({"vision_native": {"token_estimate": 2500}}))
+            json.dumps({"vision_mode": {"token_estimate": 2500}}))
         got = get_vision_config(str(tmp_path))
         assert got == {"token_estimate": 2500, "strip_on_save": True, "max_side": 0}
 
@@ -241,10 +241,10 @@ class TestVisionConfig:
         assert get_vision_config(str(tmp_path))["token_estimate"] == 1000
 
     def test_load_config_inherits_vision_section(self, tmp_path):
-        """A user config with unrelated keys still gets vision_native defaults."""
+        """A user config with unrelated keys still gets vision_mode defaults."""
         (tmp_path / ".ollama_agent.json").write_text(json.dumps({"user_name": "Andrei"}))
         config = cfgmod.load_config(str(tmp_path))
-        assert config["vision_native"] == DEFAULT_CONFIG["vision_native"]
+        assert config["vision_mode"] == DEFAULT_CONFIG["vision_mode"]
         assert config["user_name"] == "Andrei"
 
 
@@ -252,27 +252,40 @@ class TestVisionConfig:
 
 
 class TestVisionNativeFlag:
-    def test_argparse_default_off(self):
+    def test_argparse_default_tools(self):
         from ollama_agent.cli import build_parser
-        assert build_parser().parse_args([]).vision_native is False
+        assert build_parser().parse_args([]).vision_mode == "tools"
 
-    def test_argparse_store_true(self):
+    def test_argparse_choices(self):
         from ollama_agent.cli import build_parser
-        assert build_parser().parse_args(["--vision-native"]).vision_native is True
+        assert build_parser().parse_args(["--vision-mode", "native"]).vision_mode == "native"
+        assert build_parser().parse_args(["--vision-mode", "tools"]).vision_mode == "tools"
+
+    def test_argparse_rejects_unknown(self):
+        from ollama_agent.cli import build_parser
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["--vision-mode", "sideways"])
 
 
 # ── Step 1: session init + backend kind ────────────────────────────────
 
 
 class TestSessionBackendKind:
-    def test_default_off_and_kind_openai(self, make_session):
+    def test_default_tools_and_kind_openai(self, make_session):
         s = make_session(api_type="openai")
+        assert s.vision_mode == "tools"
         assert s.vision_native is False
         assert s._backend_kind == "openai"
 
-    def test_flag_on(self, make_session):
-        s = make_session(api_type="openai", vision_native=True)
+    def test_flag_native(self, make_session):
+        s = make_session(api_type="openai", vision_mode="native")
+        assert s.vision_mode == "native"
         assert s.vision_native is True
+
+    def test_bool_kwarg_tolerated(self, make_session):
+        """Programmatic callers may still pass a bool (True == native)."""
+        s = make_session(api_type="openai", vision_mode="native")
+        assert s.vision_mode == "native" and s.vision_native is True
 
     def test_kind_ollama(self, make_session):
         s = make_session(api_type="ollama")
@@ -286,33 +299,45 @@ class TestSessionBackendKind:
         assert s._backend_kind == "openai"
 
 
-# ── Step 1: /vision-native slash command ───────────────────────────────
+# ── Step 1: /vision-mode slash command ───────────────────────────────
 
 
 class TestVisionNativeCommand:
     def test_toggle(self, make_session, out):
         s = make_session()
-        assert s.vision_native is False
-        assert _run_cmd(s, "/vision-native") == "continue"
-        assert s.vision_native is True
+        assert s.vision_mode == "tools"
+        assert _run_cmd(s, "/vision-mode") == "continue"
+        assert s.vision_mode == "native"
         assert any("native" in line for line in out)
-        _run_cmd(s, "/vision-native")
-        assert s.vision_native is False
+        _run_cmd(s, "/vision-mode")
+        assert s.vision_mode == "tools"
 
-    def test_on_off_explicit(self, make_session, out):
+    def test_native_tools_explicit(self, make_session, out):
         s = make_session()
-        _run_cmd(s, "/vision-native on")
-        assert s.vision_native is True
-        _run_cmd(s, "/vision-native off")
-        assert s.vision_native is False
-        _run_cmd(s, "/vision-native on")
-        assert s.vision_native is True  # idempotent set, no toggle-back
+        _run_cmd(s, "/vision-mode native")
+        assert s.vision_mode == "native"
+        _run_cmd(s, "/vision-mode tools")
+        assert s.vision_mode == "tools"
+        _run_cmd(s, "/vision-mode native")
+        assert s.vision_mode == "native"  # idempotent set, no toggle-back
+
+    def test_on_off_synonyms(self, make_session, out):
+        s = make_session()
+        _run_cmd(s, "/vision-mode on")
+        assert s.vision_mode == "native"
+        _run_cmd(s, "/vision-mode off")
+        assert s.vision_mode == "tools"
+
+    def test_legacy_alias_dispatches(self, make_session, out):
+        s = make_session()
+        assert _run_cmd(s, "/vision-native native") == "continue"
+        assert s.vision_mode == "native"
 
     def test_status_shows_state_even_when_off(self, make_session, out):
         s = make_session(api_type="openai")
-        assert _run_cmd(s, "/vision-native status") == "continue"
+        assert _run_cmd(s, "/vision-mode status") == "continue"
         text = "\n".join(out)
-        assert "Vision mode: tool" in text
+        assert "Vision mode: tools" in text
         assert "openai" in text
         assert "image: native" in text
         assert "pdf: native" in text
@@ -320,7 +345,7 @@ class TestVisionNativeCommand:
 
     def test_status_ollama_rows(self, make_session, out):
         s = make_session(api_type="ollama")
-        _run_cmd(s, "/vision-native status")
+        _run_cmd(s, "/vision-mode status")
         text = "\n".join(out)
         assert "ollama" in text
         assert "image: native" in text
@@ -329,8 +354,8 @@ class TestVisionNativeCommand:
 
     def test_unknown_arg_shows_usage(self, make_session, out):
         s = make_session()
-        _run_cmd(s, "/vision-native sideways")
-        assert s.vision_native is False
+        _run_cmd(s, "/vision-mode sideways")
+        assert s.vision_mode == "tools"
         assert any("usage" in line.lower() for line in out)
 
 
@@ -342,7 +367,7 @@ class TestVisionPromptReinject:
         s = make_session()
         assert s.history and s.history[0]["role"] == "system"
         before = s.history[0]["content"]
-        _run_cmd(s, "/vision-native on")
+        _run_cmd(s, "/vision-mode on")
         after = s.history[0]["content"]
         # The rebuilt prompt contains the native-multimodal section only when on
         assert "Native multimodal input" in after
@@ -352,13 +377,13 @@ class TestVisionPromptReinject:
 
     def test_section_absent_after_off(self, make_session, out):
         s = make_session()
-        _run_cmd(s, "/vision-native on")
-        _run_cmd(s, "/vision-native off")
+        _run_cmd(s, "/vision-mode on")
+        _run_cmd(s, "/vision-mode off")
         assert "Native multimodal input" not in s.history[0]["content"]
 
     def test_text_protocol_prompt_still_rebuilt(self, make_session, out):
         s = make_session(api_type="ollama", tools_mode="text")
-        _run_cmd(s, "/vision-native on")
+        _run_cmd(s, "/vision-mode on")
         assert "Native multimodal input" in s.history[0]["content"]
 
 
@@ -368,8 +393,8 @@ class TestVisionPromptReinject:
 class TestVisionStatusLine:
     def test_show_ctx_no_vision_line(self, make_session, out):
         """Owner decision 2026-12-20: the per-ctx [vision: ...] line is gone —
-        the mode shows at startup (Connected line) and on /vision-native change."""
-        s = make_session(vision_native=True)
+        the mode shows at startup (Connected line) and on /vision-mode change."""
+        s = make_session(vision_mode="native")
         s.show_ctx()
         assert not any("vision:" in line for line in out)
 
@@ -377,10 +402,10 @@ class TestVisionStatusLine:
         s = make_session()
         logged = []
         monkeypatch.setattr(s, "_log", lambda role, msg: logged.append((role, msg)))
-        _run_cmd(s, "/vision-native on")
-        assert any("/vision-native: on" in msg for _, msg in logged)
-        _run_cmd(s, "/vision-native off")
-        assert any("/vision-native: off" in msg for _, msg in logged)
+        _run_cmd(s, "/vision-mode native")
+        assert any("/vision-mode: native" in msg for _, msg in logged)
+        _run_cmd(s, "/vision-mode tools")
+        assert any("/vision-mode: tools" in msg for _, msg in logged)
 
 
 # ── Step 1: prompt text flips (NEVER-ask lines) ─────────────────────────
@@ -399,14 +424,14 @@ class TestPromptTextFlip:
 
     def test_text_protocol_prompt_flips(self, tmp_path):
         from ollama_agent.tools import tools_system_prompt
-        # vision_native=False keeps the classic guard
+        # tools mode keeps the classic guard
         plain = tools_system_prompt(workdir=str(tmp_path), vision_native=False)
         assert "NEVER ask the user to /attach-bin or /embed-bin" in plain
         nat = tools_system_prompt(workdir=str(tmp_path), vision_native=True)
         assert "embed-bin" in nat
         assert "NEVER ask the user to /attach-bin or /embed-bin" not in nat
 
-    def test_vision_native_prompt_constant(self):
+    def test_vision_mode_prompt_constant(self):
         from ollama_agent.constants import VISION_NATIVE_PROMPT
         assert "embed-bin" in VISION_NATIVE_PROMPT
         assert "image-analysis" in VISION_NATIVE_PROMPT
@@ -632,9 +657,9 @@ class TestHardRejectFallback:
     def test_degraded_flag_sticky_reset_by_vision_on(self, make_session):
         s = make_session()
         s._vision_degraded = True
-        # /vision-native on clears the sticky flag (Step 4 wiring lands with
+        # /vision-mode on clears the sticky flag (Step 4 wiring lands with
         # the full _send handler; the reset point is testable now)
-        _run_cmd(s, "/vision-native on")
+        _run_cmd(s, "/vision-mode on")
         assert s._vision_degraded is False
 
 
@@ -889,7 +914,7 @@ class TestPdfTextFallback:
 @requires_heavy
 class TestSendHardReject:
     def _session_with_reject(self, make_session, monkeypatch):
-        s = make_session(api_type="openai", vision_native=True)
+        s = make_session(api_type="openai", vision_mode="native")
         calls = {"n": 0}
 
         def fake_call():
@@ -929,13 +954,13 @@ class TestSendHardReject:
         assert sum(1 for m in s.history if m["role"] == "system") == first_sys_count
 
     def test_vision_on_clears_sticky(self, make_session, out):
-        s = make_session(vision_native=True)
+        s = make_session(vision_mode="native")
         s._vision_degraded = True
-        _run_cmd(s, "/vision-native on")
+        _run_cmd(s, "/vision-mode on")
         assert s._vision_degraded is False
 
     def test_non_vision_session_unchanged_notice(self, make_session, monkeypatch, out):
-        s = make_session(api_type="openai", vision_native=False)
+        s = make_session(api_type="openai", vision_mode="tools")
         monkeypatch.setattr(s._backend, "call",
                             lambda history, stream=True: (_ for _ in ()).throw(
                                 RuntimeError("400 Bad Request")), raising=False)
@@ -954,7 +979,7 @@ class TestAttachBinText:
         return str(p)
 
     def test_off_mentions_image_analysis(self, make_session, out, tmp_path):
-        s = make_session(vision_native=False)
+        s = make_session(vision_mode="tools")
         s.pending_content.clear()
         s.do_attach_bin(self._png(tmp_path))
         ref = s.pending_content[-1]
@@ -962,7 +987,7 @@ class TestAttachBinText:
         assert "image-analysis tool" in ref
 
     def test_on_mentions_embed_bin(self, make_session, out, tmp_path):
-        s = make_session(vision_native=True)
+        s = make_session(vision_mode="native")
         s.pending_content.clear()
         s.do_attach_bin(self._png(tmp_path))
         ref = s.pending_content[-1]
@@ -986,13 +1011,13 @@ class TestClipboardPasteNative:
     """Alt+V in native mode queues a real embed; off keeps the text reference."""
 
     def test_off_returns_false_keeps_reference_path(self, make_session, tmp_path):
-        s = make_session(vision_native=False)
+        s = make_session(vision_mode="tools")
         png = _real_png(tmp_path)
         assert s._on_image_paste(png) is False
         assert s.pending_embeds == []
 
     def test_on_queues_embed(self, make_session, out, tmp_path):
-        s = make_session(vision_native=True)
+        s = make_session(vision_mode="native")
         png = _real_png(tmp_path)
         assert s._on_image_paste(png) is True
         assert len(s.pending_embeds) == 1
@@ -1004,13 +1029,13 @@ class TestClipboardPasteNative:
         assert any("Pasted image embedded" in line for line in out)
 
     def test_on_unreadable_falls_back(self, make_session, tmp_path):
-        s = make_session(vision_native=True)
+        s = make_session(vision_mode="native")
         assert s._on_image_paste(str(tmp_path / "missing.png")) is False
         assert s.pending_embeds == []
 
 
 class TestDownscale:
-    """vision_native.max_side: off by default, aspect preserved, PNG/JPEG only."""
+    """vision_mode.max_side: off by default, aspect preserved, PNG/JPEG only."""
 
     @pytest.fixture
     def tool(self):
@@ -1018,7 +1043,7 @@ class TestDownscale:
         return EmbedBinTool()
 
     def _config(self, monkeypatch, tmp_path, max_side):
-        monkeypatch.setattr(cfgmod, "load_config", lambda wd=None: {"vision_native": {"max_side": max_side}})
+        monkeypatch.setattr(cfgmod, "load_config", lambda wd=None: {"vision_mode": {"max_side": max_side}})
 
     def test_default_off_keeps_original_bytes(self, tool, monkeypatch, tmp_path):
         monkeypatch.setattr(cfgmod, "load_config", lambda wd=None: {})
@@ -1086,5 +1111,5 @@ class TestDownscale:
 
     def test_garbage_config_means_off(self, monkeypatch):
         from ollama_agent.tools.embed_utils import _max_side
-        monkeypatch.setattr(cfgmod, "load_config", lambda wd=None: {"vision_native": "garbage"})
+        monkeypatch.setattr(cfgmod, "load_config", lambda wd=None: {"vision_mode": "garbage"})
         assert _max_side() == 0

@@ -123,10 +123,11 @@ def build_parser():
                         help="Disable event sounds (done/question notifications). Toggled mid-session with /sound")
     parser.add_argument("--max-rounds", type=int, default=None, dest="max_rounds",
                         help="Max feedback-loop rounds per message (default: 3 interactive, 7 one-shot). Changeable mid-session with /max-rounds")
-    parser.add_argument("--vision-native", action="store_true", dest="vision_native",
-                        help="Native multimodal mode: the main model sees embedded images/PDF/audio "
-                             "directly and can request embeds via the embed-bin tool; "
-                             "image-analysis becomes the fallback")
+    parser.add_argument("--vision-mode", choices=["native", "tools"], default="tools", dest="vision_mode",
+                        help="How the model sees images/PDF/audio. native: the main model sees embedded "
+                             "files directly and can request embeds via the embed-bin tool; "
+                             "image-analysis becomes the fallback. tools (default): files are analyzed "
+                             "through the image-analysis tool. Change mid-session with /vision-mode")
     parser.add_argument("--tools-mode", choices=["native", "hybrid", "text"], default="hybrid",
                         help="How the model issues actions. native: all actions via native tool calls. "
                              "hybrid (default): file content via FILE/WRITE/EDIT text blocks (diffs, review, rollback), "
@@ -291,7 +292,7 @@ def main():
         think_level=args.think_level,
         max_rounds=args.max_rounds,
         tools_mode=args.tools_mode,
-        vision_native=args.vision_native,
+        vision_mode=args.vision_mode,
     )
 
     # Event sounds — single point of muting for all playback

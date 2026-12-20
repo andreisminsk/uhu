@@ -372,11 +372,11 @@ VISION_CAPABILITIES = {
 
 # Native multimodal mode system-prompt section (VISION-NATIVE.md). Lean by
 # design — a per-session context cost. The embed-bin tool is referenced here
-# before Step 3 registers it: schema presence is gated on vision_native, so
+# before Step 3 registers it: schema presence is gated on vision_mode, so
 # the section and the tool land together (Step 3 registers; until then the
 # section ships enabled-but-harmless… actually no: Step 1 gates the SECTION
 # on the flag, Step 3 gates the TOOL schema on the same flag. Between steps
-# 1 and 3 a user with --vision-native sees the section without the tool —
+# 1 and 3 a user with --vision-mode sees the section without the tool —
 # acceptable mid-development, final state is consistent.
 VISION_NATIVE_PROMPT = (
     "## Native multimodal input\n"

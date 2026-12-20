@@ -46,8 +46,8 @@ uhu --model yourmodel
 - **Context management** (OpenAI-compatible): Client-side history trimming with summarization and tool-call pair preservation — the OpenAI protocol doesn't guarantee server-side context eviction
 - **TPM rate limiting** (`--tpm`): Proactive tokens-per-minute tracking with rolling 60s window, aggressive 429 retry with jittered backoff and Retry-After parsing
 - **Output cap control** (`--max-out`): Max output tokens per model call (OpenAI-compatible: `max_completion_tokens`) — thinking models can burn the old hardcoded 8192 cap on hidden reasoning before a single visible token, so the default is now 16384; `--max-out 0` omits the cap (provider default applies). Clamped by `--ctx`; ignored by the native Ollama API (it sends no `num_predict` by default)
-- **Clipboard image paste** (`Alt+V`): Paste screenshots from clipboard — saves to `.uhu/.cache/` and references in context for analysis with the `image-analysis` tool (requires `Pillow` on Windows/macOS, `xclip`/`wl-paste` on Linux). In `--vision-native` mode the screenshot is embedded directly into the next message instead
-- **Native multimodal mode** (`--vision-native`): The main model uses its own vision input — images (and PDF/audio on OpenAI-compatible backends) are embedded directly into context, the model can load files itself with the `embed-bin` tool, and `image-analysis` becomes the fallback. See [Native multimodal mode](#native-multimodal-mode)
+- **Clipboard image paste** (`Alt+V`): Paste screenshots from clipboard — saves to `.uhu/.cache/` and references in context for analysis with the `image-analysis` tool (requires `Pillow` on Windows/macOS, `xclip`/`wl-paste` on Linux). In `--vision-mode native` the screenshot is embedded directly into the next message instead
+- **Vision mode** (`--vision-mode native|tools`): `native` lets the main model uses its own vision input — images (and PDF/audio on OpenAI-compatible backends) are embedded directly into context, the model can load files itself with the `embed-bin` tool, and `image-analysis` becomes the fallback. See [Native multimodal mode](#native-multimodal-mode)
 - **Ollama balance indicator** (native API only): Shows session/weekly usage and remaining balance from ollama.com alongside the context indicator (requires `beautifulsoup4` + exported cookies in `ollama.com_cookies.txt`)
 - **LLM fallback parser** (off by default, `--no-llm-parsing` to disable): When the regex parser detects suspicious results (risky markers in fenced content, empty tool params, unclosed blocks), a configurable "Parser LLM" verifies and corrects the parse. Configured via the `llm_parser` section in `.ollama_agent.json` (`model`, `base_url`, `api_type`, `api_key`, `timeout`). Uses the main model by default.
 
@@ -557,7 +557,7 @@ uhu --no-autosave --no-cache
 | `--no-tools`      | off (tools on)             | Disable structured tool calls                                            |
 | `--tools-mode`    | `hybrid`                   | How the model issues actions: `native` (all via tool calls), `hybrid` (default — file content via FILE/WRITE/EDIT text blocks for transparency: diffs, review, rollback; file tools as backup; other tools native), `text` (no native tool calls, text protocol only). On OpenAI-compatible backends (`--api-openai`) native/hybrid send the `tools` array without a capability probe — a non-tool-calling server just ignores it; on Ollama, native solicitation requires the model's `tools` capability via `/api/tags` (else downgraded with a warning banner) |
 | `--skills`        | off                        | Enable skill invocations                                                 |
-| `--vision-native` | off                        | Native multimodal mode: a vision-capable main model sees embedded images/PDF/audio directly (see [Native multimodal mode](#native-multimodal-mode)); toggle mid-session with `/vision-native` |
+| `--vision-mode` | off                        | Native multimodal mode: a vision-capable main model sees embedded images/PDF/audio directly (see [Native multimodal mode](#native-multimodal-mode)); toggle mid-session with `/vision-mode` |
 | `--skills-dir`    | `./.skills`                | Custom skill definitions directory                                       |
 | `--no-autosave`   | off                        | Disable automatic session saving                                         |
 | `--no-thinking`   | off (thinking on)          | Disable thinking mode for reasoning models                               |
@@ -634,12 +634,12 @@ uhu --no-autosave --no-cache
 | ---------- | ---------------------------------------------------------------------- |
 | `Enter`    | Submit input                                                           |
 | `\` + `Enter` | Line continuation (inserts newline)                                |
-| `Alt+V`    | Paste from clipboard — if image, saves to `.uhu/.cache/` and adds a reference (in `--vision-native` mode it is embedded directly so the model sees it); if text, inserts into prompt |
+| `Alt+V`    | Paste from clipboard — if image, saves to `.uhu/.cache/` and adds a reference (in `--vision-mode native` it is embedded directly so the model sees it); if text, inserts into prompt |
 | `Ctrl+C`   | Interrupt current model call or action                                 |
 
 ## Native multimodal mode
 
-`--vision-native` (or `/vision-native on` mid-session) lets a vision-capable **main model** look at images, PDFs and audio itself instead of detouring through the `image-analysis` tool and a second model. The startup banner shows the active path as `Vision: native|tool`.
+`--vision-mode native` (or `/vision-mode native` mid-session) lets a vision-capable **main model** look at images, PDFs and audio itself instead of detouring through the `image-analysis` tool and a second model. The default is `tools` (the `image-analysis` detour). The startup banner shows the active path as `Vision: native|tools`; `/vision-mode status` prints the mode, backend and capability row.
 
 What changes in native mode:
 
@@ -658,10 +658,10 @@ What each backend accepts natively:
 
 Context is conserved by design: embedded binaries are **never evicted** automatically (eviction would invalidate the provider's prompt cache and cost more than it saves) — each one counts as a flat token estimate toward the 85%/95% context-pressure warnings, `/compact` keeps them verbatim, and `/save` strips them to small placeholders by default. Re-embed with the `embed-bin` tool after a restore if needed.
 
-Config (`.ollama_agent.json`, `vision_native` section):
+Config (`.ollama_agent.json`, `vision_mode` section):
 
 ```json
-"vision_native": {
+"vision_mode": {
   "token_estimate": 1000,
   "strip_on_save": true,
   "max_side": 0

@@ -1,7 +1,7 @@
 """embed-bin tool — the model's way to load a binary into its own context.
 
 Design: dev-docs/VISION-NATIVE.md (Step 3). Registered only in native
-multimodal mode (--vision-native / /vision-native on): schema presence is
+multimodal mode (--vision-mode / /vision-mode on): schema presence is
 the lever, like file tools in the hybrid channel.
 """
 
@@ -100,7 +100,7 @@ class EmbedBinTool:
                         f"(e.g. RUN: a whisper CLI) or tell the user.]")
             return (f"[Error: {kind} is not natively supported by the {backend_kind} backend.]")
 
-        # size ceiling + optional downscale (vision_native.max_side) + base64 —
+        # size ceiling + optional downscale (vision_mode.max_side) + base64 —
         # shared with /embed-bin via embed_utils so both paths embed identical bytes.
         from .embed_utils import read_for_embed
         b64, size, _, err = read_for_embed(full_path, workdir)
