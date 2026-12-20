@@ -8,24 +8,24 @@ Let a vision-capable main model use its own multimodal input by default instead 
 
 ## Progress (2026-12-20, branch `vision-native`)
 
-Steps 0–6 of the plan are **implemented and committed** (commits `25dc64e`, `d1be49d`, `7ccc402`, `635a337` + the status-line change). **Step 7 (Alt+V paste routing + downscaling) is implemented, tested, and documented but NOT yet committed** — uncommitted: `ollama_agent/tools/embed_utils.py` (new), `tools/embed_bin.py`, `commands.py`, `input_utils.py`, `session.py`, `tests/test_vision_mode.py`, `CHANGELOG.md`, `README.md`, `dev-docs/VISION-NATIVE.md`, this file. Suite: **381 passed, 13 skipped** (quarantined — see below). CHANGELOG entries live under `## Unreleased`.
+Steps 0–7 of the plan are **implemented and committed**: `25dc64e`, `d1be49d`, `7ccc402`, `635a337`, `33fd7bb` (status line), `f27f08b` (Step 7: Alt+V paste routing + downscaling), `4c53102` (rename to `--vision-mode native|tools`). Suite: **385 passed, 13 skipped** (quarantined — see below). CHANGELOG entries live under `## Unreleased` (no version bump yet).
 
 Owner adjustments made during the work (2026-12-20):
 - The per-ctx `[AGENT] [vision: tool]` status line was **removed**. The vision mode now shows once at startup, appended to the `Connected | ...` line after `Autosave: True` as `| Vision: native|tools`, and every `/vision-mode` state change is written to the conversation log (`[/vision-mode: native|tools — <state>]`).
 - **Renamed pre-release (2026-12-20):** `--vision-native` (bool flag) → `--vision-mode native|tools`; `/vision-native on|off` → `/vision-mode native|tools` (alias kept); internals: `session.vision_mode` string + `vision_native` property, config section `vision_mode`, prompt/schema builders take `vision_native` bool. Suite after rename: 385 passed, 13 skipped.
 - Live testing is allowed only with cloud models: OpenAI `gpt-5.5` (`--host https://api.openai.com/v1 --api-openai --api-key %OPENAI_API_KEY%`, see `C:\Users\andreis\.local\bin\ouhu.bat`) or Ollama cloud `glm-5.3-flash:cloud` via `http://localhost:11434`. **Never test with local models.**
 
+## Decisions (owner, 2026-12-20) — closed, no action needed
+
+- `embed-bin` in `--tools-mode text`: it is an ordinary tool — listed in the text-protocol prompt whenever enabled (already the behavior of `tools_system_prompt`); only its *native schema* is gated on the mode (a schema for a tool the model has no reason to call is dead weight). No change.
+- `vision_mode.token_estimate`: default **1000** accepted (it feeds the context-pressure warnings only).
+- Hard-reject fallback on non-400 errors: **not changed** — owner will decide after real use.
+- `vision_mode.max_side`: default **0 (off)** accepted. Downscaling is lossy; a 2-monitor screenshot at 1568 px is unreadable. Users set it per project (e.g. 2048, or 3840 to keep a 2×1080p span 1:1).
+
 ## Remaining work
 
-1. **Commit Step 7** (one commit; CHANGELOG entry already written under `## Unreleased` — no version bump).
+1. **Heavy-test audit (machine-safety).** 13 tests are quarantined behind `UHU_VISION_HEAVY=1` (classes `TestSyntheticMessage`, `TestSaveStripping`, `TestSendHardReject` in `tests/test_vision_native.py`). Earlier runs with session-interop tests stalled the machine (memory → 100% in seconds; one run exited with StackOverflow `0xC00000FD`). Two causes were already fixed and committed: a `builtins.__import__` stub that recursed infinitely, and real `JobManager` instances leaking `_watch` threads (fixture now stubs both, and hard-stubs `backend.call`). The remaining recursion source in the `_send`/`_feedback_loop`/`do_compact` interplay is **not yet identified** — audit by code review first; then run the quarantined classes ONE AT A TIME via `job_submit` with a hard timeout (never in-process, never the whole file at once). Do not run the quarantined tests on a machine with other work in flight.
 
-2. **Heavy-test audit (machine-safety).** 13 tests are quarantined behind `UHU_VISION_HEAVY=1` (classes `TestSyntheticMessage`, `TestSaveStripping`, `TestSendHardReject` in `tests/test_vision_mode.py`). Earlier runs with session-interop tests stalled the machine (memory → 100% in seconds; one run exited with StackOverflow `0xC00000FD`). Two causes were already fixed and committed: a `builtins.__import__` stub that recursed infinitely, and real `JobManager` instances leaking `_watch` threads (fixture now stubs both, and hard-stubs `backend.call`). The remaining recursion source in the `_send`/`_feedback_loop`/`do_compact` interplay is **not yet identified** — audit by code review first; then run the quarantined classes ONE AT A TIME via `job_submit` with a hard timeout (never in-process, never the whole file at once). Do not run the quarantined tests on a machine with other work in flight.
-
-3. **Open items to confirm with the user (do not decide alone).**
-   - Whether `embed-bin` should also be listed in text-protocol mode (`--tools-mode text`) or only when native tool calls are active. Current state: schema-gated on `vision_mode` AND native solicitation (text mode has no native schemas, so the tool is unreachable there; the prompt section still references it — decide whether to adjust the text-mode prompt wording).
-   - Default `vision_mode.token_estimate` (plan says 1000 per binary) — confirm against the models actually used.
-   - Whether the hard-reject fallback should also fire on non-400 errors that mention images (current: 400 only, matching the existing handler).
-   - A sensible non-zero default for `vision_mode.max_side` (currently 0 = off; e.g. 1568 px fits most vision encoders) — owner's call.
 
 ## Rules for this task (unchanged)
 

@@ -242,9 +242,11 @@ def tools_schemas(enabled_names=None, workdir=None, channel="tools", vision_nati
     tools = all_tools() if enabled_names is None else [t for t in all_tools() if t.name in enabled_names]
     tools = [t for t in tools if tools_config.get(t.name, {}).get("enabled", True)]
     if not vision_native:
-        # embed-bin is a native-multimodal-mode tool: schema presence is the
-        # lever (VISION-NATIVE.md Step 3) — registered always (audit covers
-        # it) but sold to the model only when the mode is on.
+        # embed-bin follows the same rule as every other tool: it is listed
+        # in the text-protocol prompt whenever enabled (tools_system_prompt),
+        # and gets a native schema only when the mode that makes it useful is
+        # on — a schema for a tool the model has no reason to call is dead
+        # weight in every request (VISION-NATIVE.md Step 3).
         tools = [t for t in tools if t.name != "embed-bin"]
     out = []
     for t in tools:

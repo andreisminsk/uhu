@@ -96,7 +96,9 @@ DEFAULT_CONFIG = {
     "vision_mode": {
         "token_estimate": 1000,   # flat per-binary token estimate for context pressure
         "strip_on_save": True,    # /save strips binaries to placeholders
-        "max_side": 0,            # downscale images before embedding (0 = off)
+        "max_side": 0,            # downscale images to this max side before embedding (0 = off —
+                                   # lossy; a 2-monitor screenshot at 1568 becomes unreadable,
+                                   # set per project to fit your screens, e.g. 2048/3840)
     }
 }
 

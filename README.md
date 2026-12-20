@@ -672,7 +672,7 @@ Config (`.ollama_agent.json`, `vision_mode` section):
 |---|---|---|
 | `token_estimate` | `1000` | Flat token estimate per embedded binary for the context-pressure check |
 | `strip_on_save` | `true` | Replace embedded binaries with placeholders in saved sessions (base64 never hits disk) |
-| `max_side` | `0` (off) | Downscale PNG/JPEG images to this max side (px) before embedding — needs Pillow; aspect preserved |
+| `max_side` | `0` (off) | Downscale PNG/JPEG images to this max side (px) before embedding — needs Pillow; aspect preserved. Off by default because it is lossy: a 2-monitor screenshot (e.g. 3840×1080) shrunk to 1568 px becomes unreadable. Set per project to fit your screens (e.g. `2048`, or `3840` to keep a 2×1080p span 1:1) |
 
 ## Confirmation Options
 
