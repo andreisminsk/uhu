@@ -858,11 +858,17 @@ class CommandMixin:
             f"  Extension: {ext}"
         )
         if mime.startswith("image/"):
-            ref += (
-                f"\n  This is an image the model CANNOT see directly — it is a file on disk. "
-                f"To analyze it, call the image-analysis tool with this path. "
-                f"Do NOT ask the user to re-attach it."
-            )
+            if getattr(self, "vision_native", False):
+                ref += (
+                    f"\n  This is an image — native multimodal mode is on, so call the "
+                    f"`embed-bin` tool with this path to load it into your context."
+                )
+            else:
+                ref += (
+                    f"\n  This is an image the model CANNOT see directly — it is a file on disk. "
+                    f"To analyze it, call the image-analysis tool with this path. "
+                    f"Do NOT ask the user to re-attach it."
+                )
         self.pending_content.append(ref)
         agent_print(f"[Binary reference attached: {rel} ({mime}, {size_str})]\n")
 

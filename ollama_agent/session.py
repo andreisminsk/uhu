@@ -11,7 +11,7 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-from .constants import AGENT_SYSTEM_PROMPT, AGENT_TOOLS_RULES, AGENT_CALL_RULE, get_platform_shell_guidance, get_platform_info, ANSI_LIGHT_GRAY, ANSI_AGENT, ANSI_RESET, MAX_IDENTICAL_ACTION_REPEATS, LOOP_NUDGE_THRESHOLD, RUN_COMMAND_CATEGORIES, MAX_CONSECUTIVE_EMPTY_RUN, MAX_FEEDBACK_ROUNDS, CROSS_SEND_LOOP_WARN_THRESHOLD
+from .constants import AGENT_SYSTEM_PROMPT, AGENT_TOOLS_RULES, AGENT_CALL_RULE, get_platform_shell_guidance, get_platform_info, ANSI_LIGHT_GRAY, ANSI_AGENT, ANSI_RESET, MAX_IDENTICAL_ACTION_REPEATS, LOOP_NUDGE_THRESHOLD, RUN_COMMAND_CATEGORIES, MAX_CONSECUTIVE_EMPTY_RUN, MAX_FEEDBACK_ROUNDS, CROSS_SEND_LOOP_WARN_THRESHOLD, BIN_IMAGE_EXTENSIONS
 
 # Cross-send loop radar (field, 2026-11-08, beam:cloud): identical "You: ?"
 # re-prompts re-executed the same read-only action forever — a per-send
@@ -757,6 +757,40 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         # tools param (degrade state was reset above).
         self._probe_native_tools()
 
+    def _vision_fallback_reanalyze(self, failed_msg):
+        """Vision-native hard-reject fallback (Vision-NATIVE.md Step 4): route
+        the rejected message's binaries through image-analysis (images) / a
+        note (audio/pdf unsupported on this backend) and append the results
+        as a user message, so the user's turn is not lost."""
+        results = []
+        for path in (failed_msg.get("bin_paths") or []):
+            if not path or not os.path.isfile(path):
+                results.append(f"[image-analysis fallback: file no longer exists: {path}]")
+                continue
+            ext = os.path.splitext(path)[1].lower()
+            if ext not in BIN_IMAGE_EXTENSIONS:
+                results.append(f"[image-analysis fallback: not an image ({ext}) — "
+                               f"no fallback available for this kind on this backend]")
+                continue
+            try:
+                from .tools import get as get_tool
+                tool = get_tool("image-analysis")
+                if tool is None:
+                    results.append("[image-analysis fallback: tool not registered]")
+                    continue
+                out = tool.execute({"path": path}, workdir=self.workdir)
+                results.append(f"[image-analysis fallback: {os.path.basename(path)}]\n{out}")
+            except Exception as ex:
+                results.append(f"[image-analysis fallback failed for {path}: {ex}]")
+        if not results:
+            # No bin_paths (e.g. legacy /embed-bin message): synthesize from mimes
+            mimes = failed_msg.get("image_mimes") or []
+            results.append(f"[image-analysis fallback: {len(mimes)} embedded image(s) could not "
+                           f"be re-analyzed — no disk path recorded. Re-request with a path.]")
+        text = "\n\n".join(results)
+        self.history.append({"role": "user", "content": text})
+        self._log("system", "[/vision-native fallback observation appended]")
+
     def _drain_embeds(self):
         """Drain pending_embeds → (images, mimes); factored for the Step 3
         synthetic embed message (VISION-NATIVE.md)."""
@@ -779,8 +813,9 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         if not getattr(self, "pending_embeds", None):
             return None
         drained = list(getattr(self, "pending_embeds", []))
-        images, image_mimes, embed_count = self._drain_embeds()
+        self.pending_embeds.clear()
         names = ", ".join(e["filename"] for e in drained)
+        embed_count = len(drained)
         size_bits = []
         for e in drained:
             size = e.get("size", 0)
@@ -791,16 +826,31 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             else:
                 size_bits.append(f"{size / (1024 * 1024):.1f} MB")
         pronoun = "it" if embed_count == 1 else "them"
+        # Split by kind (Step 6): images stay in the images/image_mimes shape;
+        # PDF/audio go to msg["binaries"] — the OpenAI wire boundary converts
+        # them to `file`/`input_audio` parts; native Ollama strips the key.
+        img_entries = [e for e in drained if e.get("kind") != "pdf" and e.get("kind") != "audio"]
+        bin_entries = [e for e in drained if e.get("kind") in ("pdf", "audio")]
+        binaries = [{"kind": e["kind"], "mime": e.get("mime", ""),
+                     "data": e.get("base64", ""), "format": e.get("format", "wav"),
+                     "filename": e.get("filename", "")}
+                    for e in bin_entries]
         msg = {
             "role": "user",
             "content": (f"[{embed_count} embedded file{'s' if embed_count > 1 else ''}: "
                         f"{names} ({', '.join(size_bits)} — you can see {pronoun} directly]"),
-            "images": images,
-            "image_mimes": image_mimes,
             "_synthetic": True,
-            # Step 4 fallback: original disk paths; parallel to images.
+            # Step 4 fallback: original disk paths; parallel to drained entries.
             "bin_paths": [e.get("path", "") for e in drained],
         }
+        if img_entries:
+            # Aligned lists from the IMAGE entries only (mixed image+PDF
+            # embeds must not shift the MIME parallel list — field-proofed
+            # indexing like _build_message).
+            msg["images"] = [e["base64"] for e in img_entries]
+            msg["image_mimes"] = [e.get("mime", "image/jpeg") for e in img_entries]
+        if binaries:
+            msg["binaries"] = binaries
         return msg
 
     def _build_message(self, user_input):
@@ -1517,16 +1567,53 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 self.history.pop()
         except Exception as e:
             err_msg = str(e)
-            # Detect models that don't support images. Both keys travel
-            # together (msg["images"] + parallel msg["image_mimes"]); the
-            # whole message is rolled back below, so no partial cleanup.
-            if ("400" in err_msg and self.history
-                    and ("images" in self.history[-1] or "image_mimes" in self.history[-1])):
-                agent_print("\n[Error: This model does not support images. "
-                            "Use a vision-capable model or /attach-bin with --tools instead.]\n")
-                # Remove the failed message with images from history
-                self.history.pop()
-                self._log("system", f"[Model rejected image: {e}]")
+            # Hard reject (400) on a message carrying embedded binaries —
+            # the vision-native fallback ladder (VISION-NATIVE.md Step 4).
+            # Trigger keys: images/image_mimes (user /embed-bin + synthetic
+            # messages) and binaries (Step 6 PDF/audio). Sticky per-session
+            # degrade like _tools_dropped; ONE auto re-run routes the
+            # embedded binaries through image-analysis so the user's turn is
+            # not lost. Non-vision-native sessions keep the plain notice.
+            last_msg = self.history[-1] if self.history else {}
+            carries_bins = bool(last_msg.get("images") or last_msg.get("image_mimes")
+                                or last_msg.get("binaries"))
+            if "400" in err_msg and carries_bins:
+                failed = self.history.pop()  # remove the rejected message
+                self._log("system", f"[Server rejected embedded binary: {e}]")
+                if not getattr(self, "vision_native", False):
+                    # Legacy path (user-side /embed-bin, mode off): unchanged notice.
+                    agent_print("\n[Error: This model does not support images. "
+                                "Use a vision-capable model or /attach-bin with --tools instead.]\n")
+                elif not getattr(self, "_vision_degraded", False):
+                    # First rejection: sticky degrade + auto re-run through
+                    # image-analysis (path recorded by bin_paths at embed time).
+                    self._vision_degraded = True
+                    agent_print("[⚠ native multimodal input rejected by server — "
+                                "switched to image-analysis fallback for this session]\n")
+                    self._reinject_system_prompt(
+                        "Native multimodal input was rejected by the server. "
+                        "Use the image-analysis tool for images instead of embed-bin.")
+                    self._vision_fallback_reanalyze(failed)
+                    # Re-run the turn — the fallback observation just became
+                    # the last user message; call the model on it.
+                    try:
+                        assistant_msg, prompt_eval_count = self._call_model()
+                        self._log("assistant", assistant_msg)
+                        self.history.append(self._take_asst_entry())
+                        self.show_ctx(prompt_eval_count)
+                        self._check_context_pressure()
+                        self._feedback_loop(max_rounds=max_rounds)
+                        if self.autosave and self.autosave_name:
+                            self._do_autosave()
+                    except KeyboardInterrupt:
+                        self._log("system", "[Interrupted by user]")
+                        agent_print("\n[Interrupted]\n")
+                    return
+                else:
+                    # Already degraded: plain notice, turn dropped (model was
+                    # told image-analysis is its path).
+                    agent_print("\n[Error: server rejected embedded binary again "
+                                "— message dropped; use the image-analysis tool.]\n")
             else:
                 self._log("system", f"[Error: {e}]")
                 logger.exception("Error in _send: %s", e)

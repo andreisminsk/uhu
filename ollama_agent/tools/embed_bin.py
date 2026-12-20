@@ -94,8 +94,7 @@ class EmbedBinTool:
         status = caps.get(kind, "unsupported")
         if status == "unsupported":
             if kind == "pdf":
-                return (f"[Error: {kind.capitalize()} is not natively supported by the {backend_kind} "
-                        f"backend. Fallback: extract text (docx2md-style) — available in a later step.]")
+                return self._extract_pdf_text(full_path)  # text extraction = the fallback path
             if kind == "audio":
                 return (f"[Error: Audio is not natively supported by the {backend_kind} "
                         f"backend — no native path and no fallback. Transcribe it yourself "
@@ -119,8 +118,17 @@ class EmbedBinTool:
             pending = (context or {}).get("pending_embeds")
             if pending is None:
                 return "[Error: embed-bin requires an embedding context (pending_embeds) — not available]"
-            pending.append({"filename": filename, "mime": mime, "size": size,
-                            "base64": b64, "path": full_path})
+            if kind == "image":
+                pending.append({"filename": filename, "mime": mime, "size": size,
+                                "base64": b64, "path": full_path})
+            else:
+                # PDF/audio: session._drain_tool_embeds routes them into
+                # msg["binaries"] (the OpenAI `file`/`input_audio` parts);
+                # native Ollama strips `binaries` (no native field).
+                pending.append({"filename": filename, "mime": mime, "size": size,
+                                "base64": b64, "path": full_path, "kind": kind,
+                                "format": "wav" if ext == ".wav" else
+                                          ("mp3" if ext == ".mp3" else mime.split("/")[1].split(";")[0])})
             if size < 1024:
                 size_str = f"{size} B"
             elif size < 1024 * 1024:
@@ -129,5 +137,44 @@ class EmbedBinTool:
                 size_str = f"{size / (1024 * 1024):.1f} MB"
             return (f"[embedded: {filename} ({mime}, {size_str}) — visible in your next message]")
 
-        # status == "fallback" — text-extraction path lands in Step 6
-        return f"[Error: {kind} fallback (text extraction) is not implemented yet — available in Step 6]"
+        # status == "fallback" — text extraction (Step 6): markitdown if
+        # installed, else pypdf, else a clear error naming both. The extracted
+        # text IS the tool observation (no synthetic message — it's plain text).
+        if kind == "pdf":
+            return self._extract_pdf_text(full_path)
+        return (f"[Error: {kind} is not natively supported by the {backend_kind} backend "
+                f"and has no text fallback.]")
+
+    @staticmethod
+    def _extract_pdf_text(full_path):
+        """Extract PDF text without a second model call.
+
+        Try markitdown (handles more formats, heavier import), then pypdf.
+        Neither is installed → a clear error naming the optional extras.
+        """
+        try:
+            from markitdown import MarkItDown
+            text = MarkItDown().convert(full_path).text_content
+            if text and text.strip():
+                return f"[pdf text-extracted: {os.path.basename(full_path)}]\n\n{text}"
+        # markitdown installed but failed on this file / no module —
+        # fall through to pypdf before giving up (field 2026-12-20: a
+        # markitdown convert error must not mask the pypdf path).
+        except ImportError:
+            pass
+        except Exception:
+            pass  # extraction error or no module — try pypdf
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(full_path)
+            text = "\n".join((page.extract_text() or "") for page in reader.pages)
+            if text and text.strip():
+                return f"[pdf text-extracted: {os.path.basename(full_path)}]\n\n{text}"
+            return ("[Error: PDF has no extractable text (likely scanned images) — "
+                    "no vision path on this backend. Use an OpenAI-compatible backend "
+                    "for native PDF input.]")
+        except ImportError:
+            return (f"[Error: PDF text extraction needs markitdown or pypdf — "
+                    f"neither is installed (pip install pypdf).]")
+        except Exception as e:
+            return f"[Error: PDF text extraction failed (pypdf): {e}]"

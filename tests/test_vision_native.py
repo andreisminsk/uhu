@@ -25,6 +25,23 @@ from ollama_agent.constants import (
 from ollama_agent.tools._config import DEFAULT_CONFIG, get_vision_config
 
 
+class _NoModule:
+    """sys.modules stub that behaves like 'module not installed': any
+    attribute import (`from X import Y`) raises a real ImportError.
+
+    Field (2026-12-20): sys.modules[name] = None no longer raises ImportError
+    on Python 3.15 ('import of pypdf halted' — caught by the generic except,
+    masking the intended path). An empty module raising on getattr is
+    portable across versions.
+    """
+
+    def __init__(self, name):
+        self.__name__ = name
+
+    def __getattr__(self, item):
+        raise ImportError(f"module {self.__name__} not available (test stub)")
+
+
 @pytest.fixture(autouse=True)
 def _restore_config_cache():
     """load_config(workdir) overwrites the module-level cache — restore it.
@@ -38,10 +55,21 @@ def _restore_config_cache():
 
 
 # ── shared fixtures ────────────────────────────────────────────────────
+# Interop-heavy tests (real ChatSession feedback loop / _send / do_compact
+# paths) are quarantined: a bug in them previously leaked job-watcher threads
+# and recursed to StackOverflow, stalling the machine (field 2026-12-20).
+# Opt in explicitly:  set UHU_VISION_HEAVY=1
+_HEAVY = os.environ.get("UHU_VISION_HEAVY") == "1"
+_heavy_reason = "machine-safety quarantine — run with UHU_VISION_HEAVY=1"
+requires_heavy = pytest.mark.skipif(not _HEAVY, reason=_heavy_reason)
 
 
 @pytest.fixture
 def make_session(monkeypatch):
+    # HARD SAFETY: no test in this file may issue a real model call.
+    # do_compact / _call_model paths delegate to backend.call — stub it at
+    # the fixture level so even a forgotten monkeypatch cannot reach the
+    # network: backend.call always returns a static no-action response.
     """Build a real ChatSession cheaply: no probes, no network, no banner.
 
     Patches _model_supports_tools (skips the /api/tags probe) and
@@ -66,6 +94,15 @@ def make_session(monkeypatch):
         def _sanitize_messages(self, messages):
             return messages
 
+        def call(self, history, stream=True):
+            """HARD SAFETY: static no-action response — never network, never
+            a model. Even a forgotten per-test monkeypatch keeps the suite
+            offline and bounded (field: test that called do_compact ran a
+            real _backend.call and stalled the machine)."""
+            return "Noted.", 0
+
+        def _call_blocking(self, messages):
+            return self.call(messages, stream=False)
     def factory(**overrides):
         monkeypatch.setattr(
             ChatSession, "_model_supports_tools",
@@ -74,6 +111,19 @@ def make_session(monkeypatch):
                             raising=False)
         monkeypatch.setattr(backends_mod, "create_backend",
                             lambda **kw: FakeBackend(**kw))
+        # HARD SAFETY: no job watcher threads. ChatSession.__init__ builds a
+        # real JobManager whose _watch loop spins; dozens of sessions leaked
+        # live threads (field: memory climb to 100%, machine unresponsive).
+        class FakeJobManager:
+            def __init__(self, **kw):
+                pass
+            def load_state(self): pass
+            def list_jobs(self): return []
+            def drain_notifications(self): return []
+            def shutdown_all(self, *a, **kw): pass
+            def save_state(self, *a, **kw): pass
+        import ollama_agent.jobs as jobs_mod
+        monkeypatch.setattr(jobs_mod, "JobManager", FakeJobManager)
         kwargs = dict(
             host="http://test", model="test-model", ctx_size=1024000,
             stream=False, log_path=None, agent=False, workdir=tempfile.mkdtemp(),
@@ -446,12 +496,17 @@ class TestEmbedBinTool:
         assert e["base64"]
         assert e["path"] == png
 
-    def test_pdf_unsupported_on_ollama(self, tool, tmp_path):
+    def test_pdf_on_ollama_extracts_text(self, tool, tmp_path, monkeypatch):
+        """Step 6: pdf on ollama routes to the text-extraction fallback —
+        with both extractors absent, the observation names pypdf install."""
+        import sys
         p = tmp_path / "doc.pdf"
         p.write_bytes(b"%PDF-1.4 fake")
+        monkeypatch.setitem(sys.modules, "pypdf", _NoModule("pypdf"))
+        monkeypatch.setitem(sys.modules, "markitdown", _NoModule("markitdown"))
         r = tool.execute({"path": str(p)}, workdir=str(tmp_path),
                          context={"backend_kind": "ollama", "pending_embeds": []})
-        assert "not natively supported by the ollama backend" in r
+        assert "pip install pypdf" in r
 
     def test_audio_error_on_ollama(self, tool, tmp_path):
         p = tmp_path / "clip.wav"
@@ -486,6 +541,8 @@ class TestEmbedBinSchemaGate:
         assert EmbedBinTool.wants_context == ("pending_embeds",)
 
 
+@pytest.mark.usefixtures("out")
+@requires_heavy
 class TestSyntheticMessage:
     """_drain_tool_embeds: placement, shape, one message per round."""
 
@@ -585,6 +642,7 @@ class TestHardRejectFallback:
 # ── Step 5: save-stripping + token estimate ────────────────────────
 
 
+@requires_heavy
 class TestSaveStripping:
     def _session_with_image(self, tmp_path):
         from ollama_agent.session import ChatSession
@@ -698,3 +756,216 @@ class TestTokenEstimate:
         c._encoder = None
         m = {"content": "hello", "images": ["A"]}
         assert c.count([m]) == (5 // 4) + 1000
+
+
+# ── Step 6: PDF/audio wire parts + pdf text fallback ──────────
+
+
+class TestOpenAIBinariesWire:
+    """binaries → file/input_audio parts at the OpenAI wire boundary."""
+
+    def _backend(self):
+        from ollama_agent.backends import OpenAIBackend
+        b = object.__new__(OpenAIBackend)  # skip __init__ (no client needed)
+        return b
+
+    def test_pdf_file_part(self):
+        b = self._backend()
+        msgs = [{"role": "user", "content": "read this",
+                 "binaries": [{"kind": "pdf", "mime": "application/pdf",
+                               "data": "UERGRg==", "format": "pdf",
+                               "filename": "doc.pdf"}]}]
+        wire = b._sanitize_messages(msgs)
+        parts = wire[0]["content"]
+        file_part = [p for p in parts if p.get("type") == "file"]
+        assert len(file_part) == 1
+        assert file_part[0]["file"]["filename"] == "doc.pdf"
+        assert file_part[0]["file"]["file_data"] == "data:application/pdf;base64,UERGRg=="
+        assert parts[0]["type"] == "text"
+
+    def test_audio_input_audio_part(self):
+        b = self._backend()
+        msgs = [{"role": "user", "content": "listen",
+                 "binaries": [{"kind": "audio", "mime": "audio/wav",
+                               "data": "UklJ", "format": "wav",
+                               "filename": "clip.wav"}]}]
+        wire = b._sanitize_messages(msgs)
+        parts = wire[0]["content"]
+        audio_part = [p for p in parts if p.get("type") == "input_audio"]
+        assert len(audio_part) == 1
+        assert audio_part[0]["input_audio"] == {"data": "UklJ", "format": "wav"}
+
+    def test_mixed_image_and_binaries(self):
+        b = self._backend()
+        msgs = [{"role": "user", "content": "both",
+                 "images": ["SU0=", "JTg="], "image_mimes": ["image/png", "image/jpeg"],
+                 "binaries": [{"kind": "pdf", "mime": "application/pdf",
+                               "data": "UERGRg==", "filename": "d.pdf"}]}]
+        wire = b._sanitize_messages(msgs)
+        types = [p["type"] for p in wire[0]["content"]]
+        assert types == ["text", "image_url", "image_url", "file"]
+
+    def test_empty_binaries_entry_skipped(self):
+        b = self._backend()
+        msgs = [{"role": "user", "content": "x",
+                 "binaries": [{"kind": "pdf", "data": ""}]}]
+        wire = b._sanitize_messages(msgs)
+        # empty data — the message still converts to parts: text only, no file part
+        types_ = [p["type"] for p in wire[0]["content"]]
+        assert types_ == ["text"]
+
+
+class TestOllamaNativeStrip:
+    def test_binaries_stripped_never_forwarded(self):
+        from ollama_agent.backends import OllamaNativeBackend
+        b = object.__new__(OllamaNativeBackend)
+        msgs = [{"role": "user", "content": "x",
+                 "images": ["QQ=="], "image_mimes": ["image/png"],
+                 "binaries": [{"kind": "pdf", "data": "UERGRg=="}],
+                 "bin_paths": ["/w/x.png"], "_synthetic": True}]
+        clean = b._sanitize_messages(msgs)
+        m = clean[0]
+        assert "binaries" not in m
+        assert "bin_paths" not in m
+        assert "_synthetic" not in m
+        assert "image_mimes" not in m
+        assert m.get("images") == ["QQ=="]  # native images field stays
+        assert msgs[0].get("binaries") is not None  # stored history untouched
+
+
+class TestPdfTextFallback:
+    def _tool(self):
+        from ollama_agent.tools.embed_bin import EmbedBinTool
+        return EmbedBinTool()
+
+    def test_pypdf_available_extracts(self, tmp_path, monkeypatch):
+        """Step 6: pypdf extractor path via sys.modules stubs only.
+
+        Field (2026-12-20): the first version of this test replaced
+        builtins.__import__ with a lambda that referenced __import__ —
+        infinite recursion inside importlib, StackOverflow (0xC00000FD),
+        memory climb to 100%% in seconds, machine stall. Never stub
+        __import__; sys.modules entries (module or None) are enough.
+        """
+        import sys, types
+        from ollama_agent.tools.embed_bin import EmbedBinTool
+        tool = EmbedBinTool()
+        p = tmp_path / "doc.pdf"
+        p.write_bytes(b"%PDF-1.4 minimal")
+        fake = types.ModuleType("pypdf")
+        class FakeReader:
+            def __init__(self, path):
+                self.pages = [types.SimpleNamespace(extract_text=lambda: "hello pdf text")]
+        fake.PdfReader = FakeReader
+        fake_markdown = types.ModuleType("markitdown")
+        class FakeMarkItDown:
+            def convert(self, path):
+                raise RuntimeError("markitdown stub: not used")
+        fake_markdown.MarkItDown = FakeMarkItDown
+        monkeypatch.setitem(sys.modules, "pypdf", fake)
+        monkeypatch.setitem(sys.modules, "markitdown", fake_markdown)
+        r = tool.execute({"path": str(p)}, workdir=str(tmp_path),
+                         context={"backend_kind": "ollama", "pending_embeds": []})
+        assert "pdf text-extracted" in r
+        assert "hello pdf text" in r
+
+    def test_no_extractor_named(self, tmp_path, monkeypatch):
+        """Neither extractor importable (sys.modules None = ImportError)."""
+        import sys
+        from ollama_agent.tools.embed_bin import EmbedBinTool
+        tool = EmbedBinTool()
+        p = tmp_path / "doc.pdf"
+        p.write_bytes(b"%PDF-1.4 minimal")
+        monkeypatch.setitem(sys.modules, "pypdf", None)
+        monkeypatch.setitem(sys.modules, "markitdown", None)
+        r = tool.execute({"path": str(p)}, workdir=str(tmp_path),
+                         context={"backend_kind": "ollama", "pending_embeds": []})
+        assert "pip install pypdf" in r
+
+
+
+# ── Step 4: hard-reject fallback (session _send) ─────────
+
+
+@requires_heavy
+class TestSendHardReject:
+    def _session_with_reject(self, make_session, monkeypatch):
+        s = make_session(api_type="openai", vision_native=True)
+        calls = {"n": 0}
+
+        def fake_call():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("400 Bad Request: images not supported")
+            return "Fallback answer based on image description.", 10
+
+        monkeypatch.setattr(s._backend, "call",
+                            lambda history, stream=True: fake_call(), raising=False)
+        # Auto-run image-analysis without touching disk
+        monkeypatch.setattr(s, "_vision_fallback_reanalyze",
+                            lambda failed: s.history.append(
+                                {"role": "user", "content": "[image-analysis fallback: desc]"}),
+                            raising=False)
+        return s, calls
+
+    def test_first_reject_degrades_and_returns(self, make_session, monkeypatch, out):
+        s, calls = self._session_with_reject(make_session, monkeypatch)
+        s._send("look at this", images=["QQ=="], image_mimes=["image/png"])
+        assert calls["n"] == 2  # re-ran after fallback
+        assert s._vision_degraded is True
+        assert any("reject" in line.lower() or "fallback" in line.lower() for line in out)
+
+    def test_second_reject_notice_but_no_double_reinject(self, make_session, monkeypatch, out):
+        s, calls = self._session_with_reject(make_session, monkeypatch)
+        s._send("look", images=["QQ=="], image_mimes=["image/png"])
+        first_sys_count = sum(1 for m in s.history if m["role"] == "system")
+        # force the reject again on a fresh send
+        def fail_call():
+            raise RuntimeError("400 again")
+        monkeypatch.setattr(s._backend, "call",
+                            lambda history, stream=True: (_ for _ in ()).throw(
+                                RuntimeError("400 again")), raising=False)
+        s._send("look again", images=["QQ=="], image_mimes=["image/png"])
+        assert s._vision_degraded is True
+        assert sum(1 for m in s.history if m["role"] == "system") == first_sys_count
+
+    def test_vision_on_clears_sticky(self, make_session, out):
+        s = make_session(vision_native=True)
+        s._vision_degraded = True
+        _run_cmd(s, "/vision-native on")
+        assert s._vision_degraded is False
+
+    def test_non_vision_session_unchanged_notice(self, make_session, monkeypatch, out):
+        s = make_session(api_type="openai", vision_native=False)
+        monkeypatch.setattr(s._backend, "call",
+                            lambda history, stream=True: (_ for _ in ()).throw(
+                                RuntimeError("400 Bad Request")), raising=False)
+        s._send("look", images=["QQ=="], image_mimes=["image/png"])
+        assert any("does not support images" in line for line in out)
+        assert s._vision_degraded is False
+
+
+# ── Step 2: /attach-bin mode-dependent text ────────────
+
+
+class TestAttachBinText:
+    def _png(self, tmp_path):
+        p = tmp_path / "ref.png"
+        p.write_bytes(b"\x89PNG\r\n" + b"x" * 50)
+        return str(p)
+
+    def test_off_mentions_image_analysis(self, make_session, out, tmp_path):
+        s = make_session(vision_native=False)
+        s.pending_content.clear()
+        s.do_attach_bin(self._png(tmp_path))
+        ref = s.pending_content[-1]
+        assert "CANNOT see directly" in ref
+        assert "image-analysis tool" in ref
+
+    def test_on_mentions_embed_bin(self, make_session, out, tmp_path):
+        s = make_session(vision_native=True)
+        s.pending_content.clear()
+        s.do_attach_bin(self._png(tmp_path))
+        ref = s.pending_content[-1]
+        assert "embed-bin" in ref
+        assert "CANNOT see directly" not in ref

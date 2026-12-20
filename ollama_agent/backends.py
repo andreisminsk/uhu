@@ -573,10 +573,14 @@ class OllamaNativeBackend(LLMBackend):
                                   "arguments": tc.get("params") or {}}}
                     for tc in ntc if tc.get("name")
                 ]
-            # image_mimes is uhu-internal metadata (parallel to "images",
-            # consumed by the OpenAI wire boundary) — /api/chat has no such
-            # field and may reject unknown keys. Never forward it.
+            # uhu-internal metadata keys: /api/chat has no such fields and may
+            # reject unknown keys. Never forward them.
+            # - image_mimes: parallel to "images", consumed by the OpenAI wire
+            # - binaries/bin_paths/_synthetic: vision-native additions
             nm.pop("image_mimes", None)
+            nm.pop("binaries", None)
+            nm.pop("bin_paths", None)
+            nm.pop("_synthetic", None)
             cleaned.append(nm)
         return cleaned
     
@@ -943,16 +947,37 @@ class OpenAIBackend(LLMBackend):
                 # Already in multimodal format (vision)
                 sanitized.append(m)
                 continue
-            if images and isinstance(content, str):
+            if (images or m.get("binaries")) and isinstance(content, str):
                 # Convert to multimodal parts: text + image_url data URIs
+                # (+ PDF `file` parts and audio `input_audio` parts —
+                # VISION-NATIVE.md Step 6, OpenAI-compatible only)
                 parts = [{"type": "text", "text": content}]
                 mimes = m.get("image_mimes")
-                for i, b64 in enumerate(images):
+                for i, b64 in enumerate(images or []):
                     if isinstance(b64, str) and b64:
                         mime = mimes[i] if isinstance(mimes, list) and i < len(mimes) and mimes[i] else "image/jpeg"
                         parts.append({
                             "type": "image_url",
                             "image_url": {"url": f"data:{mime};base64,{b64}"},
+                        })
+                for b in (m.get("binaries") or []):
+                    if not isinstance(b, dict):
+                        continue  # None/garbage entry — skip, never crash the wire
+                    data = b.get("data", "")
+                    if not (isinstance(data, str) and data):
+                        continue
+                    if b.get("kind") == "pdf":
+                        parts.append({
+                            "type": "file",
+                            "file": {
+                                "filename": b.get("filename", "document.pdf"),
+                                "file_data": f"data:application/pdf;base64,{data}",
+                            },
+                        })
+                    elif b.get("kind") == "audio":
+                        parts.append({
+                            "type": "input_audio",
+                            "input_audio": {"data": data, "format": b.get("format", "wav")},
                         })
                 entry = {"role": m.get("role", "user"), "content": parts}
                 sanitized.append(entry)
