@@ -416,11 +416,32 @@ class TestPromptTextFlip:
         from ollama_agent.tools import tools_native_prompt
         nat = tools_native_prompt(channel="hybrid", vision_native=True)
         plain = tools_native_prompt(channel="hybrid", vision_native=False)
-        assert "embed-bin" in nat
+        # Native: embed-bin LEADS (owner steering order 2026-12-20) — the
+        # never-ask phrasing is native-only; plain still mentions embed-bin
+        # now that its schema always ships.
+        assert nat.index("embed-bin") < nat.index("image-analysis")
         assert "image-analysis` is the fallback" in nat
         assert "NEVER ask the user to attach" not in nat
+        # Tools-mode default stays image-analysis; embed-bin is available
+        # (schema ships) but unadvertised here — a plain-branch mention made
+        # glm-5.3-flash:cloud embed instead of calling image-analysis.
         assert "NEVER ask the user to attach" in plain
-        assert "embed-bin" not in plain
+        # Not advertised as the vision path — the only plain-branch occurrence
+        # is the negative-case teaching sentence, not a usage invitation.
+        assert "`embed-bin` embeds" not in plain
+        assert "The image-analysis tool reads image files from disk" in plain
+
+    def test_native_prompt_negative_tool_text_example(self):
+        """Field 2026-12-20 (glm native mode): an invocation written as bold
+        TOOL-marker text with an unbackticked name is inert — the prompt names
+        the wrong shape explicitly (teaching, not parser tolerance)."""
+        from ollama_agent.tools import tools_native_prompt
+        bad_shape = ("**TOOL" ":** ")  # concatenated: never a single literal line
+        for channel in ("tools", "hybrid"):
+            p = tools_native_prompt(channel=channel, vision_native=False)
+            assert bad_shape in p
+            assert "inert" in p
+            assert "never text" in p
 
     def test_text_protocol_prompt_flips(self, tmp_path):
         from ollama_agent.tools import tools_system_prompt
@@ -545,16 +566,15 @@ class TestEmbedBinTool:
 
 
 class TestEmbedBinSchemaGate:
-    def test_schema_absent_when_off(self, tmp_path):
+    def test_schema_always_present(self, tmp_path):
+        """Owner decision 2026-12-20: embed-bin is available regardless of
+        vision mode — its schema ships unconditionally. (Regression: the old
+        gate left a /vision-mode native mid-session flip with prompt guidance
+        but no embed-bin schema, so the model fell through to image-analysis.)"""
         from ollama_agent.tools import tools_schemas
-        names = [s["function"]["name"] for s in tools_schemas(workdir=str(tmp_path))]
-        assert "embed-bin" not in names
-
-    def test_schema_present_when_on(self, tmp_path):
-        from ollama_agent.tools import tools_schemas
-        names = [s["function"]["name"] for s in
-                 tools_schemas(workdir=str(tmp_path), vision_native=True)]
-        assert "embed-bin" in names
+        for kwargs in ({}, {"vision_native": True}):
+            names = [s["function"]["name"] for s in tools_schemas(workdir=str(tmp_path), **kwargs)]
+            assert "embed-bin" in names
 
     def test_always_registered_for_audit(self):
         from ollama_agent.tools import get

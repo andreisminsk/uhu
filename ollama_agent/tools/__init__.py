@@ -175,30 +175,51 @@ def tools_native_prompt(channel="tools", vision_native=False):
     tools param. Keeps only channel-agnostic guidance. channel="hybrid"
     adds the text-block preference for file content (transparency play).
     """
-    when_part = (
-        "- The image-analysis tool reads image files from disk itself — pass any valid\n"
-        "  image path directly; /attach-bin is NOT required for it (that only adds\n"
-        "  a reference to chat context).%s\n"
-        "- For commands that may take longer than 30s, use job_submit; then sleep, job_list, job_result.\n"
-    )
     if vision_native:
-        line = (" In native multimodal mode call the `embed-bin` tool yourself to load an"
-                " image into context; do not ask the user. `image-analysis` is the fallback.")
+        vision_line = (
+            "- Native multimodal mode: call the `embed-bin` tool yourself to load an\n"
+            "  image/PDF/audio file into your own context (you see it directly on your\n"
+            "  next turn) — do not ask the user. `image-analysis` is the fallback: use it\n"
+            "  when the file is not yet embedded or for a second opinion from a dedicated\n"
+            "  vision model.\n"
+            "- The image-analysis tool reads image files from disk itself — any valid\n"
+            "  image path works directly; /attach-bin is NOT required for it (it only\n"
+            "  adds a reference to chat context).\n"
+        )
     else:
-        line = (" NEVER ask the user to attach a file before you can analyze it"
-                " — if you have a path, call the tool.")
+        # Owner decision 2026-12-20: embed-bin ships its schema regardless of
+        # vision mode, but the tools-mode prompt does NOT advertise it — field
+        # steering bug (2026-12-20): glm-5.3-flash:cloud read the mention as an
+        # invitation and embedded instead of calling image-analysis (the
+        # tools-mode default). image-analysis stays the advertised path.
+        vision_line = (
+            "- NEVER ask the user to attach a file before you can analyze it — call the\n"
+            "  tool with the path. The image-analysis tool reads image files from disk\n"
+            "  itself — any valid image path works directly; /attach-bin is NOT required\n"
+            "  for it (it only adds a reference to chat context).\n"
+        )
     parts = [
         "TOOLS: available via native tool calls — names, descriptions, and parameters "
         "are provided by the runtime. Invoke native tools ONLY via tool calls, not text. "
         "Conversely, FILE:/WRITE:/EDIT:/RUN: action blocks are NOT native tools: "
         "emit them only as normal assistant text, never inside a tool-call name or arguments.\n"
+        # Negative-case teaching (field 2026-12-20): glm-5.3-flash:cloud once
+        # wrote an invocation as bold-marker text — name unbackticked, no EOF
+        # marker — which the parser cannot honor (inert output, "Done — no more
+        # actions"). Name the wrong shape explicitly; per owner decision this
+        # teaches instead of widening the parser's tolerance.
+        "A tool call is a native wire call — never text: an invocation written as a "
+        "bold TOOL-style marker with the tool name (e.g. **TOOL"
+        ":** embed-bin) plus a fenced JSON parameters block is inert here and does "
+        "nothing. If you intend to invoke a tool, issue the native tool call.\n"
         "WHEN TO USE TOOLS:\n"
         "- Unsure about a fact, API, library, or current information — web_search first.\n"
         "- Need details from a URL — web_fetch (retry with larger max_length if truncated; "
         "escalate to browser for JS-rendered pages; http_request for APIs/raw HTTP; "
         "curl/wget in run_command is a last resort).\n"
         "- When asked to perform multiple operations, emit ALL tool calls in a single response.\n"
-        + when_part % line
+        + vision_line +
+        "- For commands that may take longer than 30s, use job_submit; then sleep, job_list, job_result.\n"
     ]
     if channel == "hybrid":
         parts.append(
@@ -235,19 +256,17 @@ def tools_schemas(enabled_names=None, workdir=None, channel="tools", vision_nati
     includes the file tools as BACKUP (text blocks preferred via prompt
     guidance — transparency: diffs, review, rollback); channel="tools"
     (single-channel native) also includes everything.
+
+    vision_native is accepted for API compatibility but no longer gates
+    anything: the owner decision (2026-12-20, steering bug where a
+    /vision-mode native flip left image-analysis as the only vision path)
+    makes `embed-bin` an ordinary tool — its schema always ships.
     """
     from ._config import load_config
     config = load_config(workdir)
     tools_config = config.get("tools", {})
     tools = all_tools() if enabled_names is None else [t for t in all_tools() if t.name in enabled_names]
     tools = [t for t in tools if tools_config.get(t.name, {}).get("enabled", True)]
-    if not vision_native:
-        # embed-bin follows the same rule as every other tool: it is listed
-        # in the text-protocol prompt whenever enabled (tools_system_prompt),
-        # and gets a native schema only when the mode that makes it useful is
-        # on — a schema for a tool the model has no reason to call is dead
-        # weight in every request (VISION-NATIVE.md Step 3).
-        tools = [t for t in tools if t.name != "embed-bin"]
     out = []
     for t in tools:
         # Duck-typed: most tool classes don't subclass Tool, so build the
