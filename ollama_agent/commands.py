@@ -89,10 +89,20 @@ class CommandMixin:
             # `is not None` shows (58|0) when the model simply didn't reason —
             # OpenAI always reports the field; Ollama leaves it None.
             reasoning = getattr(backend, 'last_reasoning_tokens', None)
+            # Generation speed when measurable: exact server-side tok/s on
+            # native Ollama (eval_count / eval_duration); wall-clock estimate
+            # on OpenAI-compatible endpoints (includes queue/reasoning time,
+            # so shown with ~ like the ctx estimate).
+            tps_part = ""
+            tps = getattr(backend, 'last_tokens_per_second', None)
+            if tps and tps > 0:
+                prefix = "" if getattr(self, '_api_type', '') == 'ollama' else "~"
+                tps_part = f" | {prefix}{tps:.1f} tok/s"
+            # tok/s goes after the session total: [out: N tokens | session: T | X tok/s]
             if reasoning is not None:
-                out_msg = f"[out: {output_tokens} tokens ({output_tokens - reasoning}|{reasoning}) | session: {total_out}]"
+                out_msg = f"[out: {output_tokens} tokens ({output_tokens - reasoning}|{reasoning}) | session: {total_out}{tps_part}]"
             else:
-                out_msg = f"[out: {output_tokens} tokens | session: {total_out}]"
+                out_msg = f"[out: {output_tokens} tokens | session: {total_out}{tps_part}]"
             agent_print(out_msg)
             self._log("system", out_msg)
         if exact_tokens is not None:

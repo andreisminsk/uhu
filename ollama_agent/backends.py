@@ -354,6 +354,11 @@ class LLMBackend(ABC):
         # (display or structured capture). Session uses it to distinguish
         # "tokens went to shown thinking" from "tokens vanished invisibly".
         self.last_thinking_chars: int = 0
+        # Tokens/s of the last call, if measurable.
+        # Exact for native Ollama (eval_count / eval_duration from the final
+        # chunk); approximate (wall-clock) for OpenAI-compatible endpoints —
+        # includes queue/reasoning time, so shown with a ~ prefix in UI.
+        self.last_tokens_per_second: Optional[float] = None
         # Instance-level timeout overrides (shadow the class constants).
         # The /timeout command can adjust these for the current session only;
         # the class constants remain the defaults for /timeout reset.
@@ -372,6 +377,11 @@ class LLMBackend(ABC):
         self.last_reasoning_tokens = None
         self.last_tool_calls = []
         self.last_thinking_chars = 0
+        self.last_tokens_per_second = None
+        # Default tok/s is wall-clock around the whole call() (TPM wait,
+        # trimming, network) — real time the user waits. Native Ollama
+        # overrides it with the exact server-side value (eval_duration).
+        self._call_wall_start = time.perf_counter()
         # 1. TPM check (only if --tpm is set)
         if self._tpm_tracker and self._token_counter:
             estimated = self._token_counter.count(messages)
@@ -397,6 +407,13 @@ class LLMBackend(ABC):
         # 4. Record TPM usage (only if --tpm is set)
         if self._tpm_tracker and final is not None:
             self._tpm_tracker.record_usage(final)
+
+        # 5. Wall-clock tok/s fallback when the backend didn't compute an
+        # exact server-side value (native Ollama sets it from eval_duration).
+        if self.last_tokens_per_second is None and getattr(self, 'last_output_tokens', None) and self._call_wall_start:
+            elapsed = time.perf_counter() - self._call_wall_start
+            if elapsed > 0.05:  # avoid absurd numbers on sub-100ms calls
+                self.last_tokens_per_second = self.last_output_tokens / elapsed
 
         return result
 
@@ -691,6 +708,11 @@ class OllamaNativeBackend(LLMBackend):
                     cached_count = chunk.get("prompt_eval_cached_count")
                     self.last_cached_tokens = cached_count
                     self.last_output_tokens = chunk.get("eval_count")
+                    # Exact server-side tok/s from the final done chunk:
+                    # tokens generated / pure eval duration (nanoseconds).
+                    _eval_dur = chunk.get("eval_duration")
+                    if self.last_output_tokens and _eval_dur:
+                        self.last_tokens_per_second = self.last_output_tokens / (_eval_dur / 1e9)
                 # Native tool_calls (Phase 2): fragments may arrive spread across
                 # chunks or complete in the final chunk — collect, merge at end.
                 msg_tool_calls = (chunk.get("message") or {}).get("tool_calls") or []
@@ -781,6 +803,14 @@ class OllamaNativeBackend(LLMBackend):
             pass
         self.last_cached_tokens = cached_count
         self.last_output_tokens = response.get("eval_count")
+        # Exact server-side tok/s (blocking path, same as streaming above)
+        _eval_dur = None
+        try:
+            _eval_dur = response.get("eval_duration")
+        except Exception:
+            pass
+        if self.last_output_tokens and _eval_dur:
+            self.last_tokens_per_second = self.last_output_tokens / (_eval_dur / 1e9)
         # Native tool_calls (Phase 2): blocking path delivers them complete.
         try:
             self.last_tool_calls = normalize_tool_calls(response["message"].get("tool_calls"))
