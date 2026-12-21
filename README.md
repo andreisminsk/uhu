@@ -46,7 +46,7 @@ uhu --model yourmodel
 - **Context management** (OpenAI-compatible): Client-side history trimming with summarization and tool-call pair preservation — the OpenAI protocol doesn't guarantee server-side context eviction
 - **TPM rate limiting** (`--tpm`): Proactive tokens-per-minute tracking with rolling 60s window, aggressive 429 retry with jittered backoff and Retry-After parsing
 - **Output cap control** (`--max-out`): Max output tokens per model call (OpenAI-compatible: `max_completion_tokens`) — thinking models can burn the old hardcoded 8192 cap on hidden reasoning before a single visible token, so the default is now 16384; `--max-out 0` omits the cap (provider default applies). Clamped by `--ctx`; ignored by the native Ollama API (it sends no `num_predict` by default)
-- **Clipboard image paste** (`Alt+V`): Paste screenshots from clipboard — saves to `.uhu/.cache/` and references in context for analysis with the `image-analysis` tool (requires `Pillow` on Windows/macOS, `xclip`/`wl-paste` on Linux). In `--vision-mode native` the screenshot is embedded directly into the next message instead
+- **Clipboard image paste** (`Alt+V`): Paste screenshots from clipboard — saves to `.uhu/.cache/` and references in context for analysis with the `image-analysis` tool (Pillow is a core dependency; `xclip`/`wl-paste` on Linux). In `--vision-mode native` the screenshot is embedded directly into the next message instead
 - **Vision mode** (`--vision-mode native|tools`): `native` lets the main model uses its own vision input — images (and PDF/audio on OpenAI-compatible backends) are embedded directly into context, the model can load files itself with the `embed-bin` tool, and `image-analysis` becomes the fallback. See [Native multimodal mode](#native-multimodal-mode)
 - **Ollama balance indicator** (native API only): Shows session/weekly usage and remaining balance from ollama.com alongside the context indicator (requires `beautifulsoup4` + exported cookies in `ollama.com_cookies.txt`)
 - **LLM fallback parser** (off by default, `--no-llm-parsing` to disable): When the regex parser detects suspicious results (risky markers in fenced content, empty tool params, unclosed blocks), a configurable "Parser LLM" verifies and corrects the parse. Configured via the `llm_parser` section in `.ollama_agent.json` (`model`, `base_url`, `api_type`, `api_key`, `timeout`). Uses the main model by default.
@@ -117,7 +117,7 @@ The same section can also power the **`d` confirmation option**: adding `"explai
    pip install -e ".[all]"  # everything
    ```
 
-   Note: sys_info (system resources) requires the `sysinfo` extra; `pip install -e ".[sysinfo]"`
+   Note: sys_info (system resources) requires the `sysinfo` extra; `pip install -e ".[sysinfo]"`. Pillow (clipboard image paste, Alt+V) is a core dependency — installed with `pip install -e .`.
    
    **Option B — requirements.txt (legacy):**
    
@@ -181,13 +181,9 @@ The same section can also power the **`d` confirmation option**: adding `"explai
    pip install markitdown
    ```
 
-12. **Optional — Clipboard image paste (Alt+V)**
+12. **Clipboard image paste (Alt+V)**
 
-    ```
-    pip install Pillow
-    ```
-
-    On Linux, also install `xclip` (X11) or `wl-clipboard` (Wayland) via your package manager.
+    Pillow is a core dependency — installed with `pip install -e .`. On Linux, also install `xclip` (X11) or `wl-clipboard` (Wayland) via your package manager.
 
 13. **Optional — Ollama balance indicator (native API)**
 

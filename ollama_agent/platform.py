@@ -333,12 +333,40 @@ class Win32Terminal(TerminalBackend):
 
     # ── Clipboard ────────────────────────────────────────────────────
 
+    _CLIP_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.tiff', '.ico')
+
+    def _clipboard_image_from_filelist(self, grab):
+        """PIL grabclipboard returns a list of paths when the clipboard holds
+        a copied file (Explorer copy, some apps). Find the first image file
+        by extension and open it. Returns a PIL Image or None.
+
+        Field-found 2026-12-21 (Win11): a copied image file made Alt+V do
+        nothing — the list has no .size, so clipboard_has_image returned
+        False and the paste fell through to (empty) text paste."""
+        if not isinstance(grab, (list, tuple)):
+            return None
+        from PIL import Image
+        for p in grab:
+            if not isinstance(p, str):
+                continue
+            if os.path.splitext(p)[1].lower() not in self._CLIP_IMAGE_EXTS:
+                continue
+            try:
+                return Image.open(p)
+            except Exception:
+                continue
+        return None
+
     def clipboard_has_image(self):
         """Return True if the Windows clipboard contains an image."""
         try:
             from PIL import ImageGrab
             img = ImageGrab.grabclipboard()
-            return img is not None and hasattr(img, 'size')
+            if img is None:
+                return False
+            if hasattr(img, 'size'):
+                return True
+            return self._clipboard_image_from_filelist(img) is not None
         except ImportError:
             return False
         except Exception:
@@ -349,8 +377,12 @@ class Win32Terminal(TerminalBackend):
         try:
             from PIL import ImageGrab
             img = ImageGrab.grabclipboard()
-            if img is None or not hasattr(img, 'size'):
+            if img is None:
                 return None
+            if not hasattr(img, 'size'):
+                img = self._clipboard_image_from_filelist(img)
+                if img is None:
+                    return None
             # Handle RGBA and other modes by converting to RGB if needed
             if img.mode in ('RGBA', 'LA', 'P'):
                 img = img.convert('RGBA')

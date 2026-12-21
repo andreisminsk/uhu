@@ -1776,11 +1776,14 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                     agent_print(f"\n[Input error: {type(e).__name__}: {e}]")
                     continue
                 if not user_input:
-                    if self.pending_content:
+                    if self.pending_content or self.pending_embeds:
+                        # Empty Enter sends pending content and/or embeds
+                        # as-is (Alt+V native paste and /embed-bin both print
+                        # "press Enter to send as-is" — _build_message("")
+                        # appends "Describe this image." when only embeds
+                        # are pending, so the turn is never lost).
                         text, images, mimes = self._build_message("")
                         self._send(text, images=images, image_mimes=mimes)
-                    elif self.pending_embeds:
-                        agent_print("[Image(s) embedded — type your question and press Enter to send]\n")
                     continue
                 if user_input.count("\n") >= 1 and _was_paste:
                     line_count = user_input.count("\n") + 1
