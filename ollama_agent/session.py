@@ -79,7 +79,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 openai_extra_body=None, temperature=None, max_rounds=None,
                 think_level=None, top_p=None, max_out=None, tools_mode="hybrid",
                 top_k=None, min_p=None, presence_penalty=None, repeat_penalty=None,
-                vision_mode="tools"):
+                vision_mode="tools", auto_compact="off"):
         _reconfigure_stdout()
         self.quiet = quiet
         
@@ -228,6 +228,9 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         # (3 interactive via MAX_FEEDBACK_ROUNDS, 7 one-shot in run_once).
         # Set by --max-rounds CLI flag; changeable mid-session via /max-rounds.
         self.max_rounds = max_rounds
+        # Auto-compaction at 95% context pressure (--auto-compact / /auto-compact).
+        # "off" (default) = warn only; "on" = run do_compact() automatically.
+        self.auto_compact = auto_compact
         self.thinking = thinking
         self.autosave_name = None
         self._pasted_images = []  # tracks clipboard-pasted image paths
@@ -1093,7 +1096,9 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         """Check context usage and take action if needed.
 
         - At 85%: print a strong warning suggesting /compact
-        - At 95%: auto-compact to prevent context overflow
+        - At 95%: auto-compact to prevent context overflow — only when
+          auto_compact is "on" (--auto-compact / /auto-compact); with the
+          default "off" a stronger warning is printed instead
 
         Returns True if context is OK, False if auto-compaction was performed.
         """
@@ -1101,13 +1106,16 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         pct = total_tokens / self.ctx_size * 100
 
         if pct >= 95:
-            logger.warning("Context at %d%% — auto-compacting", int(pct))
-            agent_print(f"\n[\u26a0 Context at {pct:.0f}% \u2014 auto-compacting to prevent overflow]\n")
-            self.do_compact()
-            return False
+            if getattr(self, "auto_compact", "off") == "on":
+                logger.warning("Context at %d%% — auto-compacting", int(pct))
+                agent_print(f"\n[\u26a0 Context at {pct:.0f}% — auto-compacting to prevent overflow]\n")
+                self.do_compact()
+                return False
+            logger.warning("Context at %d%% — auto-compact is off", int(pct))
+            agent_print(f"\n[\u26a0 Context at {pct:.0f}% — near overflow. Auto-compact is off: run /compact, or enable with /auto-compact on]\n")
         elif pct >= 85:
             logger.warning("Context at %d%% — consider /compact", int(pct))
-            agent_print(f"\n[\u26a0 Context at {pct:.0f}% \u2014 consider /compact to free up space]\n")
+            agent_print(f"\n[\u26a0 Context at {pct:.0f}% — consider /compact to free up space]\n")
         return True
 
     def _format_job_notifications(self):
@@ -1711,6 +1719,7 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
               f"Context: {self.ctx_size}{think_part}{topp_part} | Stream: {self.stream} | Agent: {self.agent} | "
               f"Tools: {self.tools}{native_part} | Skills: {self.skills} | Thinking: {self.thinking} | "
               f"Cache: {self.cache_files} | Autosave: {self.autosave} | "
+              f"Auto-compact: {getattr(self, 'auto_compact', 'off')} | "
               f"Vision: {getattr(self, 'vision_mode', 'tools')}")
         agent_print(f"Platform: {info['platform_label']} | Shell: {info['shell_label']}")
         if self.agent:

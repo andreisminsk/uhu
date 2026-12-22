@@ -123,6 +123,8 @@ def build_parser():
                         help="Disable event sounds (done/question notifications). Toggled mid-session with /sound")
     parser.add_argument("--max-rounds", type=int, default=None, dest="max_rounds",
                         help="Max feedback-loop rounds per message (default: 3 interactive, 7 one-shot). Changeable mid-session with /max-rounds")
+    parser.add_argument("--auto-compact", choices=["off", "on"], default="off", dest="auto_compact",
+                        help="Auto-compaction at 95%% context pressure: off (default — warn only) or on (compact automatically). Changeable mid-session with /auto-compact")
     parser.add_argument("--vision-mode", choices=["native", "tools"], default="tools", dest="vision_mode",
                         help="How the model sees images/PDF/audio. native: the main model sees embedded "
                              "files directly and can request embeds via the embed-bin tool; "
@@ -293,6 +295,7 @@ def main():
         max_rounds=args.max_rounds,
         tools_mode=args.tools_mode,
         vision_mode=args.vision_mode,
+        auto_compact=args.auto_compact,
     )
 
     # Event sounds — single point of muting for all playback

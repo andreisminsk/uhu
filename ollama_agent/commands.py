@@ -184,6 +184,7 @@ class CommandMixin:
             "  /auto reset                  Clear session auto-approvals\n"
             "  /auto reset always           Clear persistent (always) approvals\n"
             "  /auto reset all              Clear both session and persistent approvals\n"
+            "  /auto-compact [on|off]       Show/toggle auto-compaction at 95% context pressure (default: off; this session only)\n"
              "  /diff                        Toggle auto-diff for edits (press d at any prompt for on-demand)\n"
             "  /timeout [sec|reset]         Show/set the active model-call timeout (this session only)\n"
             "  /temperature [val|reset]     Show/set sampling temperature 0.0-2.0 (this session only)\n"
@@ -349,6 +350,23 @@ class CommandMixin:
     @staticmethod
     def _is_synthetic_embed(m):
         return bool(m.get("_synthetic"))
+
+    def do_auto_compact(self, args_str=""):
+        """Show or set auto-compaction at 95% context pressure.
+
+        /auto-compact            → show current state
+        /auto-compact on|off     → enable/disable for this session (no persistence)
+        """
+        args = (args_str or "").strip().lower()
+        if args in ("", "status"):
+            state = getattr(self, "auto_compact", "off")
+            agent_print(f"[auto-compact: {state} — compaction at 95% context pressure is "
+                        f"{'ENABLED' if state == 'on' else 'disabled (warn only)'}]\n")
+        elif args in ("on", "off"):
+            self.auto_compact = args
+            agent_print(f"[auto-compact: {args}]\n")
+        else:
+            agent_print(f"[Invalid value: {args!r} — use on or off]\n")
 
     def do_compact(self, args_str=""):
         # Handle memory compaction: /compact memory [project|agent]
@@ -1454,6 +1472,7 @@ class CommandMixin:
         ("/restore", "_cmd_restore", 8),
         ("/attach", "_cmd_attach", 7),
         ("/search", "_cmd_search", 7),
+        ("/auto-compact", "_cmd_auto_compact", 13),
         ("/auto", "_cmd_auto", 5),
         ("/peek", "_cmd_peek", 5),
         ("/cat", "_cmd_cat", 4),
@@ -1579,6 +1598,10 @@ class CommandMixin:
 
     def _cmd_compact(self, args):
         self.do_compact(args.strip())
+
+    def _cmd_auto_compact(self, args):
+        self.do_auto_compact(args)
+        return DISPATCH_CONTINUE
         self.do_sober()
         return DISPATCH_CONTINUE
 
