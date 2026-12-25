@@ -902,6 +902,96 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         if not images:
             return text, None, None
         return text, images, image_mimes
+
+    # ── /revert-bin — manual binary eviction (REVERT-BIN.md) ────────────
+
+    _BIN_MSG_KEYS = ("images", "image_mimes", "binaries", "bin_paths")
+
+    @classmethod
+    def _msg_carries_bins(cls, msg):
+        """True when the history message carries embedded binary fields."""
+        return isinstance(msg, dict) and any(msg.get(k) for k in cls._BIN_MSG_KEYS)
+
+    def _strip_binaries_from_message(self, msg):
+        """Remove binary fields from one history message, append a tombstone.
+
+        Keeps the message's text; removes images/image_mimes/binaries/bin_paths
+        and appends one tombstone line per removed binary so the model's
+        dangling reference to the tool ack is corrected, not deleted. Returns
+        a human summary line, or None when the message carried no binaries.
+        """
+        if not self._msg_carries_bins(msg):
+            return None
+        names, mimes, paths = [], [], []
+        # Reconstruct per-binary descriptors for the tombstone: images via
+        # aligned image_mimes, PDF/audio via the binaries list, disk paths
+        # via bin_paths (parallel to the drained entries).
+        img_mimes = msg.get("image_mimes") or []
+        for i, b64 in enumerate(msg.get("images") or []):
+            names.append(f"image #{i + 1}")
+            mimes.append(img_mimes[i] if i < len(img_mimes) else "image/jpeg")
+            paths.append(None)
+        for b in msg.get("binaries") or []:
+            names.append(b.get("filename") or b.get("kind", "binary"))
+            mimes.append(b.get("mime", ""))
+            paths.append(None)
+        disk_paths = msg.get("bin_paths") or []
+        # bin_paths is parallel to ALL drained entries (images first, then
+        # pdf/audio — _drain_tool_embeds order); align by index.
+        for i, p in enumerate(disk_paths):
+            if i < len(paths):
+                paths[i] = p
+        tombstones = []
+        for name, mime, path in zip(names, mimes, paths):
+            line = f"[binaries removed by /revert-bin: {name} ({mime})"
+            if path:
+                line += f" — use image-analysis with this path if still needed: {path}"
+            line += "]"
+            tombstones.append(line)
+        for k in self._BIN_MSG_KEYS:
+            msg.pop(k, None)
+        if tombstones:
+            msg["content"] = (msg.get("content") or "").rstrip() + "\n" + "\n".join(tombstones)
+        return "\n".join(tombstones)
+
+    def revert_bin(self, all=False):
+        """Strip embedded binaries from history — the manual poison cure.
+
+        Local history surgery only (no LLM calls — must work when the
+        session is bricked by a 400 hard reject). Default: the LAST
+        embed-bearing message; all=True: every embed-bearing message.
+        Also clears pending_embeds (unsent embeds re-brick the next send).
+        Does NOT touch _vision_degraded (backend capability state, not
+        history state — /vision-mode native re-assert clears it).
+        """
+        summaries = []
+        if all:
+            for msg in self.history:
+                s = self._strip_binaries_from_message(msg)
+                if s:
+                    summaries.append(s)
+        else:
+            for msg in reversed(self.history):
+                s = self._strip_binaries_from_message(msg)
+                if s:
+                    summaries.append(s)
+                    break
+        cleared_pending = 0
+        if getattr(self, "pending_embeds", None):
+            cleared_pending = len(self.pending_embeds)
+            self.pending_embeds.clear()
+        if not summaries and not cleared_pending:
+            agent_print("[/revert-bin: no embedded binaries in history — nothing to remove]\n")
+            self._log("system", "[/revert-bin: no-op]")
+            return
+        if summaries:
+            agent_print("[/revert-bin: removed embedded binaries from "
+                        f"{len(summaries)} message{'s' if len(summaries) > 1 else ''}]\n"
+                        + "\n".join(summaries) + "\n")
+        if cleared_pending:
+            agent_print(f"[/revert-bin: cleared {cleared_pending} pending (unsent) embed{'s' if cleared_pending > 1 else ''}]\n")
+        self._log("system", f"[/revert-bin: {len(summaries)} message(s) stripped, {cleared_pending} pending embed(s) cleared]")
+
     # Phrases that suggest the model intends to act but didn't produce action blocks
     _INTENT_PHRASES = (
         "i'll ", "i will ", "i should ", "first, i", "first i",
@@ -1451,6 +1541,15 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                 self.history.append({"role": "assistant", "content": "Noted."})
                 return
             except Exception as e:
+                # Hard-reject ladder (REVERT-BIN.md Step 3): a model-initiated
+                # embed-bin mid-loop lands the synthetic message here — without
+                # the ladder the 400 leaves the poisoned message in history and
+                # bricks the session. rerun=False: the ladder only answers the
+                # fallback observation; THIS loop continues and processes the
+                # response (a nested loop would double-process it — field
+                # 2026-12-26: double "Done — no more actions").
+                if self._handle_vision_hard_reject(e, rerun=False):
+                    continue
                 self._log("system", f"[Feedback error: {e}]")
                 agent_print(f"\n[Feedback error: {e}]\n")
                 self.history.append({"role": "assistant", "content": "Noted."})
@@ -1515,6 +1614,18 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
                     agent_print("\n[Grace round interrupted]\n")
                     self.history.append({"role": "assistant", "content": "Noted."})
                 except Exception as e:
+                    # Hard-reject ladder (REVERT-BIN.md Step 3): same
+                    # coverage as the feedback-loop call site above, with
+                    # the full re-run (the grace round is outside the loop,
+                    # nothing continues on its own). Handled → the re-run
+                    # completed the turn; return — skip the max-rounds
+                    # wrap-up (no spurious "Noted." + "Max feedback rounds"
+                    # after a finished turn). Defensive: history[-1] at the
+                    # grace call is the text-only wrap-up observation, so
+                    # carries_bins is normally False here — kept for the
+                    # day the wrap-up drains embeds before the call.
+                    if self._handle_vision_hard_reject(e):
+                        return
                     self._log("system", f"[Grace round error: {e}]")
                     agent_print(f"\n[Grace round error: {e}]\n")
                     self.history.append({"role": "assistant", "content": "Noted."})
@@ -1603,64 +1714,92 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
             while len(self.history) > history_len_before:
                 self.history.pop()
         except Exception as e:
-            err_msg = str(e)
             # Hard reject (400) on a message carrying embedded binaries —
-            # the vision-native fallback ladder (VISION-NATIVE.md Step 4).
-            # Trigger keys: images/image_mimes (user /embed-bin + synthetic
-            # messages) and binaries (Step 6 PDF/audio). Sticky per-session
-            # degrade like _tools_dropped; ONE auto re-run routes the
-            # embedded binaries through image-analysis so the user's turn is
-            # not lost. Non-vision-native sessions keep the plain notice.
-            last_msg = self.history[-1] if self.history else {}
-            carries_bins = bool(last_msg.get("images") or last_msg.get("image_mimes")
-                                or last_msg.get("binaries"))
-            if "400" in err_msg and carries_bins:
-                failed = self.history.pop()  # remove the rejected message
-                self._log("system", f"[Server rejected embedded binary: {e}]")
-                if not self.vision_native:
-                    # Legacy path (user-side /embed-bin, mode off): unchanged notice.
-                    agent_print("\n[Error: This model does not support images. "
-                                "Use a vision-capable model or /attach-bin with --tools instead.]\n")
-                elif not getattr(self, "_vision_degraded", False):
-                    # First rejection: sticky degrade + auto re-run through
-                    # image-analysis (path recorded by bin_paths at embed time).
-                    self._vision_degraded = True
-                    agent_print("[⚠ native multimodal input rejected by server — "
-                                "switched to image-analysis fallback for this session]\n")
-                    self._reinject_system_prompt(
-                        "Native multimodal input was rejected by the server. "
-                        "Use the image-analysis tool for images instead of embed-bin.")
-                    self._vision_fallback_reanalyze(failed)
-                    # Re-run the turn — the fallback observation just became
-                    # the last user message; call the model on it.
-                    try:
-                        assistant_msg, prompt_eval_count = self._call_model()
-                        self._log("assistant", assistant_msg)
-                        self.history.append(self._take_asst_entry())
-                        self.show_ctx(prompt_eval_count)
-                        self._check_context_pressure()
-                        self._feedback_loop(max_rounds=max_rounds)
-                        if self.autosave and self.autosave_name:
-                            self._do_autosave()
-                    except KeyboardInterrupt:
-                        self._log("system", "[Interrupted by user]")
-                        agent_print("\n[Interrupted]\n")
-                    return
-                else:
-                    # Already degraded: plain notice, turn dropped (model was
-                    # told image-analysis is its path).
-                    agent_print("\n[Error: server rejected embedded binary again "
-                                "— message dropped; use the image-analysis tool.]\n")
-            else:
-                self._log("system", f"[Error: {e}]")
-                logger.exception("Error in _send: %s", e)
-                agent_print(f"\n[Error: {e}]\n")
+            # the vision-native fallback ladder (VISION-NATIVE.md Step 4,
+            # factored into _handle_vision_hard_reject so the feedback loop
+            # and grace round share it — REVERT-BIN.md Step 3).
+            if self._handle_vision_hard_reject(e):
+                return
+            self._log("system", f"[Error: {e}]")
+            logger.exception("Error in _send: %s", e)
+            agent_print(f"\n[Error: {e}]\n")
             while len(self.history) > history_len_before:
                 self.history.pop()
         finally:
             # _skill_auto_approve persists across continuation messages.
             # It is reset in run() for new substantive user messages.
             pass
+
+    def _handle_vision_hard_reject(self, e, rerun=True):
+        """Vision-native hard-reject fallback ladder (VISION-NATIVE.md Step 4).
+
+        Detects a 400 on a message carrying embedded binaries, pops the
+        rejected message, sets the sticky _vision_degraded flag, reinjects
+        a system-prompt correction, and appends a text-only image-analysis
+        observation via _vision_fallback_reanalyze (paths recorded by
+        bin_paths at embed time). Returns True when it handled the error
+        (the caller must NOT run the plain-error path); False otherwise.
+
+        Shared by _send, the feedback-loop model call, and the grace round
+        (REVERT-BIN.md Step 3) — previously only _send had the ladder, so a
+        model-initiated embed-bin mid-loop left the poisoned synthetic
+        message in history and bricked the session.
+
+        rerun=True (the _send / grace-round path): re-run the full turn —
+        model call + feedback loop. rerun=False (the feedback-loop call
+        site): model call only — the outer loop continues and processes
+        the response itself; a nested feedback loop would double-process
+        the same assistant message (field 2026-12-26: double
+        "Done — no more actions").
+        """
+        err_msg = str(e)
+        last_msg = self.history[-1] if self.history else {}
+        carries_bins = bool(last_msg.get("images") or last_msg.get("image_mimes")
+                            or last_msg.get("binaries"))
+        if "400" not in err_msg or not carries_bins:
+            return False
+        failed = self.history.pop()  # remove the rejected message
+        self._log("system", f"[Server rejected embedded binary: {e}]")
+        if not self.vision_native:
+            # Legacy path (user-side /embed-bin, mode off): unchanged notice.
+            agent_print("\n[Error: This model does not support images. "
+                        "Use a vision-capable model or /attach-bin with --tools instead. "
+                        "Recover history with /revert-bin.]\n")
+        elif not getattr(self, "_vision_degraded", False):
+            # First rejection: sticky degrade + auto re-run through
+            # image-analysis (path recorded by bin_paths at embed time).
+            self._vision_degraded = True
+            agent_print("[⚠ native multimodal input rejected by server — "
+                        "switched to image-analysis fallback for this session]\n")
+            self._reinject_system_prompt(
+                "Native multimodal input was rejected by the server. "
+                "Use the image-analysis tool for images instead of embed-bin.")
+            self._vision_fallback_reanalyze(failed)
+            # Respond to the fallback observation — it just became the
+            # last user message. rerun=False stops here: the outer
+            # feedback loop continues and processes this response.
+            try:
+                assistant_msg, prompt_eval_count = self._call_model()
+                self._log("assistant", assistant_msg)
+                self.history.append(self._take_asst_entry())
+                self.show_ctx(prompt_eval_count)
+                self._check_context_pressure()
+                if rerun:
+                    self._feedback_loop(max_rounds=self.max_rounds or 3)
+                if self.autosave and self.autosave_name:
+                    self._do_autosave()
+            except KeyboardInterrupt:
+                self._log("system", "[Interrupted by user]")
+                agent_print("\n[Interrupted]\n")
+            return True
+        else:
+            # Already degraded: plain notice, turn dropped (model was
+            # told image-analysis is its path).
+            agent_print("\n[Error: server rejected embedded binary again "
+                        "— message dropped; use the image-analysis tool. "
+                        "Recover history with /revert-bin.]\n")
+        return True
+
 
     # ── One-shot mode ────────────────────────────────────────────────────
 

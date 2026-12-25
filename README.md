@@ -614,6 +614,7 @@ uhu --no-autosave --no-cache
 | `/attach <path>`                   | Attach file(s) to next message                                                                                                                               |
 | `/attach-bin <path>`               | Attach binary file reference (for tool-based analysis)                                                                                                       |
 | `/embed-bin <path>`               | Embed image directly into message (for vision models, works with `--no-tools`)                                                                              |
+| `/revert-bin [all]`               | Remove embedded binaries from history (last embed-bearing message, or every message with `all`) — recovery lever when a non-vision model rejects an embed with a 400 and bricks the session |
 | `/search <pattern> <glob>`         | Search across files                                                                                                                                          |
 | `/peek <path>`                     | Show head+tail of a file                                                                                                                                     |
 | `/cat <path>`                      | Dump text file content to console (error for binary files)                                                                                                  |
@@ -655,6 +656,8 @@ What each backend accepts natively:
 | Audio (wav/mp3) | no — no fallback | yes (`input_audio` part — provider-dependent) |
 
 Context is conserved by design: embedded binaries are **never evicted** automatically (eviction would invalidate the provider's prompt cache and cost more than it saves) — each one counts as a flat token estimate toward the 85%/95% context-pressure warnings, `/compact` keeps them verbatim, and `/save` strips them to small placeholders by default. Re-embed with the `embed-bin` tool after a restore if needed.
+
+If the model turns out not to support the embedded binary, the server rejects the call with a 400. uhu catches that hard reject at every model-call site (`_send`, the feedback loop, the grace round): the rejected message is dropped, the session degrades to the `image-analysis` fallback, and the binaries are re-analyzed as text so your turn is not lost. If a poisoned message still slips through (e.g. from an older session), `/revert-bin` strips the binaries from history locally — no model call needed — so the session recovers.
 
 Config (`.ollama_agent.json`, `vision_mode` section):
 

@@ -209,6 +209,7 @@ class CommandMixin:
             "                               Attach file(s) to next message\n"
             "  /attach-bin <path>           Attach binary file reference (image, audio, PDF, etc.)\n"
             "  /embed-bin <path>            Embed image directly into next message (for vision models)\n"
+            "  /revert-bin [all]            Remove embedded binaries from history (last message / all)\n"
             "  /search <pattern> <glob>     Grep for pattern across files\n"
             "  /peek <path>                 Show head+tail of a file\n"
             "  /cat <path>                  Dump text file content to console\n"
@@ -936,6 +937,18 @@ class CommandMixin:
                                     "path": path})
         agent_print(f"[Image embedded: {filename} ({mime}, {size_str}) — type your message or press Enter to send as-is]\n")
 
+    def do_revert_bin(self, args_str):
+        """Strip embedded binaries from history (REVERT-BIN.md) — manual
+        poison cure for a 400 hard-reject brick. Parses the arg and
+        delegates to the session-side history surgery (ChatSession.revert_bin
+        — distinct name so this parser is not shadowed in the MRO)."""
+        arg = args_str.strip().lower()
+        if arg and arg not in ("all", "-a"):
+            agent_print("[Usage: /revert-bin [all] — remove embedded binaries from history "
+                        "(last embed-bearing message, or every message with 'all')]\n")
+            return
+        self.revert_bin(all=(arg == "all"))
+
     def do_memorize(self, args_str):
         """Add an entry to permanent memory."""
         from .memory import add_memory_entry, check_memory_size, get_memory_config
@@ -1467,6 +1480,7 @@ class CommandMixin:
         ("/max-rounds ", "_cmd_max_rounds", 12),
         ("/attach-bin", "_cmd_attach_bin", 11),
         ("/embed-bin", "_cmd_embed_bin", 10),
+        ("/revert-bin", "_cmd_revert_bin", 11),
         ("/memorize", "_cmd_memorize", 9),
         ("/compact ", "_cmd_compact", 8),
         ("/restore", "_cmd_restore", 8),
@@ -1889,6 +1903,10 @@ class CommandMixin:
 
     def _cmd_embed_bin(self, args):
         self.do_embed_bin(args)
+        return DISPATCH_CONTINUE
+
+    def _cmd_revert_bin(self, args):
+        self.do_revert_bin(args)
         return DISPATCH_CONTINUE
 
     def _cmd_attach_bin(self, args):
