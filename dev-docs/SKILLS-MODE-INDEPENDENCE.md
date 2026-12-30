@@ -1,7 +1,7 @@
 # Skills invocation must not depend on tool mode
 
 Date: 2026-12-30
-Status: implemented
+Status: implemented (wave 1: prompt-side exemption; wave 2: native skill schemas)
 
 ## Field case (2026-12-30)
 
@@ -57,3 +57,33 @@ system prompt:
 - With native_tools=True the new section is inserted ahead of the activation
   rules; tests assert marker text + ordering.
 - Non-skill modes untouched: tools-only, agent-only prompts byte-identical.
+
+## Wave 2 — native skill schemas (field 2026-12-30, second report)
+
+After 3.5.2 the failure changed shape: the model now made a REAL native tool
+call — to llm_query with an architect-style system prompt — instead of the
+requested architect skill. The merge pipeline executed it ([native tool_calls
+merged into action pipeline: 1]). Prompt text lost to the strongest signal:
+the actual tools array sent on the wire.
+
+Meet-the-model-where-it-is fix: skills ship as native tool schemas.
+
+1. skills/__init__.py: skills_schemas() — flat-params → JSON Schema per skill
+   (mirror of the tools builder; description prefixed "Skill: "; float→number
+   alias mapped). Skills without a parameters attribute ship an empty schema.
+2. session._native_tools_schemas(): when self.skills, skill schemas are
+   appended to the tools array (tool-name collision: tool wins, skill schema
+   dropped — rare and safe).
+3. actions.py: merge step and render-recovery path convert native calls whose
+   name matches a registered skill into {"type": "skill"} actions via
+   _native_to_skill_or_tool() — they then flow through the standard skill
+   approval gate, _skill_auto_approve workflow unlock, and observation path.
+   _native_action_dicts is now used only by the feedback-loop pre-parse
+   (loop detection), where tool/skill signatures hash identically by design.
+4. Prompt overlay reworded: "SKILLS VIA NATIVE TOOL CALLS (preferred)" + text
+   block documented as the always-parsed alternative; SKILLS WIN OVER TOOL
+   SUBSTITUTES retained and names the exact llm_query-instead-of-architect
+   failure.
+
+Loop detection needs no changes: _action_signature hashes (atype, name,
+param_hash) for both tool and skill actions.

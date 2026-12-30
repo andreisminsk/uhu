@@ -549,12 +549,40 @@ class ActionMixin:
             tool_print(msg + "\n")
             return msg
 
+    def _native_to_skill_or_tool(self, native_calls):
+        """Native tool_calls → skill or tool action dicts (Phase 5 + NATIVE-SKILL-CALLS).
+
+        A native call whose name matches a registered SKILL becomes a skill
+        action — native skill schemas (session._native_tools_schemas) invite
+        the model to invoke skills via the native channel, and the call must
+        route to the skill executor (approval, _skill_auto_approve, lazy-load
+        observation), not the tool registry. Skill-wins on collision is safe:
+        schemas only ship when --skills is on, and execution engine parses
+        skill actions in every mode.
+        """
+        from .skills import get as get_skill
+        out = []
+        for tc in native_calls:
+            name = tc.get("name")
+            if not name:
+                continue
+            if get_skill(name) is not None:
+                out.append({"type": "skill", "name": name,
+                            "params": tc.get("params") or {},
+                            "closed": True, "native": True,
+                            "params_explicit": True})
+                continue
+            out.append({"type": "tool", "name": name,
+                        "params": tc.get("params") or {},
+                        "closed": True, "native": True,
+                        "params_explicit": True})
+        return out
+
     def _native_action_dicts(self, native_calls):
         """Normalized native tool_calls → tool action dicts (Phase 5).
 
-        Used by process_actions (merge into the action pipeline) and by the
-        feedback-loop pre-parse (loop detection). closed=True — native calls
-        are always complete, so no missing-EOF machinery applies.
+        Used by the feedback-loop pre-parse (loop detection). closed=True —
+        native calls are always complete, so no missing-EOF machinery applies.
         """
         return [
             {"type": "tool", "name": tc["name"], "params": tc.get("params") or {},
@@ -652,11 +680,12 @@ class ActionMixin:
                 for a in actions if a.get("type") == "tool"
             }
             native_actions = []
-            for tc in self._native_action_dicts(native_pending):
+            for tc in self._native_to_skill_or_tool(native_pending):
                 sig = (tc["name"], json.dumps(tc["params"], sort_keys=True, default=str))
-                if sig in seen_sigs:
-                    continue
-                seen_sigs.add(sig)
+                if tc.get("type") == "tool" or tc.get("type") == "skill":
+                    if sig in seen_sigs:
+                        continue
+                    seen_sigs.add(sig)
                 native_actions.append(tc)
             if native_actions:
                 agent_print(f"[native tool_calls merged into action pipeline: {len(native_actions)}]\n")
@@ -691,11 +720,12 @@ class ActionMixin:
                     for a in actions if a.get("type") == "tool"
                 }
                 native_actions = []
-                for tc in self._native_action_dicts(recovered):
+                for tc in self._native_to_skill_or_tool(recovered):
                     sig = (tc["name"], json.dumps(tc["params"], sort_keys=True, default=str))
-                    if sig in seen_sigs:
-                        continue
-                    seen_sigs.add(sig)
+                    if tc.get("type") == "tool" or tc.get("type") == "skill":
+                        if sig in seen_sigs:
+                            continue
+                        seen_sigs.add(sig)
                     native_actions.append(tc)
                 if native_actions:
                     agent_print(f"[native tool_calls merged into action pipeline: {len(native_actions)}]\n")

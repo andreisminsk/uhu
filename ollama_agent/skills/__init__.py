@@ -131,6 +131,60 @@ def find_script_in_cmd(cmd_text, workdir=None):
     return replacements
 
 
+# ── Native schemas builder (native-tools mode) ─────────────────────────
+
+def skills_schemas(enabled_names=None):
+    """Build native tool schemas for enabled skills (NATIVE-SKILL-CALLS).
+
+    Meet-the-model-where-it-is fix (field 2026-12-30, second report): in
+    native-tools mode the model's strongest signal is the actual tools
+    array — text-channel skill docs lose to it, so the model called
+    llm_query instead of the requested architect skill. Shipping skills as
+    native schemas routes the model's natural tool-calling into the skill
+    executor. Params use the same flat format as tools — skills already
+    declare {type, required, description} dicts, so _flat_params_to_schema
+    applies unchanged. Skills without a parameters attribute ship an empty
+    schema (prompt-only skills take none).
+    """
+    skills = all_skills() if enabled_names is None else [
+        s for s in all_skills() if s.name in enabled_names
+    ]
+    out = []
+    for s in skills:
+        out.append(_skill_function_schema(s.name, s.description,
+                                          getattr(s, 'parameters', None)))
+    return out
+
+
+def _skill_function_schema(name, description, params):
+    """JSON-Schema function definition for one skill (mirror of the tools
+    builder's wire shape: type/function/{name,description,parameters})."""
+    params = params or {}
+    properties = {}
+    required = []
+    for pname, pdef in params.items():
+        if not isinstance(pdef, dict):
+            continue
+        t = pdef.get("type", "string")
+        if t == "float":
+            t = "number"  # same alias map as tools — Ollama wire validator
+        prop = {"type": t}
+        if pdef.get("description"):
+            prop["description"] = pdef["description"]
+        properties[pname] = prop
+        if pdef.get("required"):
+            required.append(pname)
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": f"Skill: {description}",
+            "parameters": {"type": "object", "properties": properties,
+                           "required": required},
+        },
+    }
+
+
 # ── System prompt builder ──────────────────────────────────────────────
 
 def skills_system_prompt(enabled_names=None, native_tools=False):
@@ -152,17 +206,34 @@ def skills_system_prompt(enabled_names=None, native_tools=False):
 
     parts = []
     if native_tools:
-        parts.append(
-            "SKILL CHANNEL (mode-independent — native tool rules do not cover "
-            "skills): invoke a skill with its text-channel block (marker, json "
-            "params, matching EOF marker). This format is EXEMPT from native "
-            "tools rules; it is parsed and executed regardless of mode."
-        )
+        if native_tools == "tools":
+            parts.append(
+                "SKILLS VIA NATIVE TOOL CALLS (preferred in this mode): every enabled "
+                "skill ships as a native tool schema — invoke it like any tool call "
+                "(the schema list includes entries named after skills). The text-block "
+                "invocation (marker, json params, matching EOF marker) also works and "
+                "is parsed regardless of mode — both channels execute the same skill "
+                "workflow."
+            )
+        elif native_tools == "hybrid":
+            parts.append(
+                "SKILLS ON EITHER CHANNEL: text-block invocation (marker, json params, "
+                "matching EOF marker) preferred — transparent to the user; native tool "
+                "calls to skill-schema entries also execute the same workflow. Pick "
+                "ONE channel per invocation — never emit both for the same skill."
+            )
+        else:
+            parts.append(
+                "SKILL CHANNEL (mode-independent — native tool rules do not cover "
+                "skills): invoke a skill with its text-channel block (marker, json "
+                "params, matching EOF marker). This format is EXEMPT from native "
+                "tools rules; it is parsed and executed regardless of mode."
+            )
         parts.append(
             "SKILLS WIN OVER TOOL SUBSTITUTES: if a skill matches the request, "
-            "invoke the skill — do NOT improvise an equivalent tool flow (e.g. "
-            "a raw LLM analysis call instead of architect). Use tools only after "
-            "the skill has run, or when NO skill matches."
+            "call THAT skill — do NOT improvise an equivalent tool flow (e.g. a "
+            "raw LLM analysis call instead of architect). Use other tools only "
+            "after the skill has run, or when NO skill matches."
         )
         parts.append("")
     parts += [

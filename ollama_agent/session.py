@@ -512,6 +512,20 @@ class ChatSession(CommandMixin, ActionMixin, PersistenceMixin):
         schemas = tools_schemas(workdir=self.workdir,
                                 channel=getattr(self, '_native_channel', 'tools'),
                                 vision_native=self.vision_native)
+        # NATIVE-SKILL-CALLS: enabled skills ship as native tool schemas too —
+        # the model's strongest steering signal is the tools array; without a
+        # schema, explicit skill requests resolve to lookalike tools (field
+        # 2026-12-30: llm_query instead of the architect skill).
+        if self.skills:
+            from .skills import skills_schemas
+            for s in skills_schemas():
+                names = {x.get("function", {}).get("name") for x in schemas}
+                sname = s.get("function", {}).get("name")
+                if sname and sname in names:
+                    continue  # collision: a tool already owns this name — tool wins
+                schemas.append(s)
+            if not schemas:
+                schemas = skills_schemas()
         return schemas or None
 
     @staticmethod
