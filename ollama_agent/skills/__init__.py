@@ -133,15 +133,39 @@ def find_script_in_cmd(cmd_text, workdir=None):
 
 # ── System prompt builder ──────────────────────────────────────────────
 
-def skills_system_prompt(enabled_names=None):
-    """Build the system prompt section for enabled skills."""
+def skills_system_prompt(enabled_names=None, native_tools=False):
+    """Build the system prompt section for enabled skills.
+
+    native_tools=True adds the mode-independence overlay (SKILLS-MODE-
+    INDEPENDENCE.md): the surrounding native-tools rules say "all actions via
+    native tool calls" — without an explicit carve-out the model reads the
+    SKILL text-block docs as inert and improvises tool flows instead (field
+    case 2026-12-30: llm_query-with-architect-system-prompt instead of the
+    architect skill). Two lines up front: the text channel is the skill
+    channel, and skills win over improvised tool equivalents.
+    """
     skills = all_skills() if enabled_names is None else [
         s for s in all_skills() if s.name in enabled_names
     ]
     if not skills:
         return ""
 
-    parts = [
+    parts = []
+    if native_tools:
+        parts.append(
+            "SKILL CHANNEL (mode-independent — native tool rules do not cover "
+            "skills): invoke a skill with its text-channel block (marker, json "
+            "params, matching EOF marker). This format is EXEMPT from native "
+            "tools rules; it is parsed and executed regardless of mode."
+        )
+        parts.append(
+            "SKILLS WIN OVER TOOL SUBSTITUTES: if a skill matches the request, "
+            "invoke the skill — do NOT improvise an equivalent tool flow (e.g. "
+            "a raw LLM analysis call instead of architect). Use tools only after "
+            "the skill has run, or when NO skill matches."
+        )
+        parts.append("")
+    parts += [
         "You have access to the following skills. To invoke a skill, use this format:",
         "",
         "**SKILL:`skill_name`**",

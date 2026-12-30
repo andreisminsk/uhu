@@ -81,7 +81,7 @@ def build_system_prompt(workdir, agent=True, tools=False, skills=False,
 
     if skills:
         from .skills import skills_system_prompt
-        parts.append(skills_system_prompt())
+        parts.append(skills_system_prompt(native_tools=native_tools))
 
     # User name from config
     from .tools._config import load_config as _load_cfg
