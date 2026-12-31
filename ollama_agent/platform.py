@@ -394,11 +394,22 @@ class Win32Terminal(TerminalBackend):
     def clipboard_get_text(self):
         """Return clipboard text, or None."""
         try:
+            # Force PowerShell to emit UTF-8 on the pipe and decode it as such.
+            # By default PowerShell writes the console OEM codepage (e.g.
+            # cp866 for Cyrillic) while text=True decodes with the ANSI
+            # codepage — the mismatch kills subprocess's reader thread with
+            # UnicodeDecodeError and non-ASCII paste silently fails.
+            # -Raw preserves exact multiline text; lstrip strips a possible BOM.
             result = subprocess.run(
-                ['powershell', '-NoProfile', '-Command', 'Get-Clipboard'],
-                capture_output=True, text=True, timeout=5
+                ['powershell', '-NoProfile', '-Command',
+                 '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; '
+                 'Get-Clipboard -Raw'],
+                capture_output=True, text=True, encoding='utf-8',
+                errors='replace', timeout=5
             )
-            return result.stdout.rstrip('\r\n') if result.returncode == 0 else None
+            if result.returncode != 0:
+                return None
+            return result.stdout.lstrip('\ufeff').rstrip('\r\n') or None
         except Exception:
             return None
 
